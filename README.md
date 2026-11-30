@@ -11,27 +11,32 @@ Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI입니�
 
 ## 웹 데모 배포 방식
 
-- `main` 브랜치에 push 하면 GitHub Actions(`.github/workflows/deploy.yml`)가 자동으로
-  Flutter stable 을 설치하고 `flutter build web --release --base-href "/smart-site-app/"` 로
-  빌드한 뒤 GitHub Pages 로 배포합니다.
-- 저장소의 **Settings → Pages → Build and deployment → Source: GitHub Actions** 로 설정되어 있습니다.
-- 빌드 로그: <https://github.com/zzkissme/smart-site-app/actions>
+- 배포되는 파일은 `gh-pages` 브랜치에 있습니다: Flutter 3.50.1 / Dart 3.14 로
+  `flutter build web --release --base-href "/smart-site-app/"` 빌드한 결과(`build/web`)를 그대로 올린 것입니다.
+- 저장소의 **Settings → Pages → Build and deployment → Source: Deploy from a branch → `gh-pages` / `(root)`**
+  로 지정하면 <https://zzkissme.github.io/smart-site-app/> 에서 열립니다.
+- 자동 배포로 바꾸려면 `.github/workflows/deploy.yml` 워크플로우를 저장소에 커밋하고
+  **Settings → Pages → Source** 를 `GitHub Actions` 로 바꾸면 `main` push 마다 다시 빌드됩니다.
+  (지금은 연결된 GitHub 앱에 워크플로우 파일 쓰기 권한이 없어 Actions 대신 빌드 결과를 직접 올렸습니다.)
 - 배포된 사이트는 공개(public) 주소이므로 더미데이터 외에 개인정보나 비밀값을 넣지 마세요.
 
 ## 로컬 실행 방법
 
-이 저장소에는 `lib/main.dart` 와 `pubspec.yaml` 만 들어 있고, 플랫폼 폴더(`web/`, `ios/`,
-`android/`)는 빌드할 때 `flutter create` 로 생성됩니다. 내 PC에서 직접 실행하려면:
+이 저장소에는 `lib/main.dart`, `pubspec.yaml`, `web/` 이 들어 있습니다. 내 PC에서 직접 실행하려면:
 
 ```bash
-flutter create --platforms=web,ios,android --project-name smart_site_app .
-git checkout -- lib/main.dart pubspec.yaml   # flutter create 가 덮어쓴 파일 복원
 flutter pub get
-flutter run -d chrome      # 또는 -d ios / -d android
+flutter run -d chrome      # 웹으로 실행
 ```
 
-> `flutter create` 는 `lib/main.dart` 와 `pubspec.yaml` 을 기본 카운터 앱으로 덮어쓸 수
-> 있습니다. 위처럼 `git checkout` 으로 되돌리거나, 실행 전에 두 파일을 다른 곳에 복사해 두세요.
+iOS / Android 로도 돌려 보려면 한 번만 플랫폼 폴더를 만들면 됩니다(`flutter create` 가
+`lib/main.dart`·`pubspec.yaml` 을 덮어쓸 수 있으니 먼저 백업).
+
+```bash
+cp lib/main.dart /tmp/main.dart.keep && cp pubspec.yaml /tmp/pubspec.yaml.keep
+flutter create --platforms=ios,android --project-name smart_site_app .
+cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
+```
 
 - 추가 패키지 설치가 필요 없습니다. `material.dart` 만 사용합니다.
 - 저장은 `Ctrl+S`(VS Code) 또는 `r` 키(터미널)로 핫 리로드하면 됩니다.

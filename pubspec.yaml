@@ -4,7 +4,8 @@ publish_to: 'none'
 version: 0.1.0
 
 environment:
-  sdk: ^3.5.0
+  # 와일드카드 매개변수 `(_, _)` 문법은 Dart 3.7 이상에서만 허용된다
+  sdk: ^3.7.0
 
 dependencies:
   flutter:
