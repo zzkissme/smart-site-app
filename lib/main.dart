@@ -1,0 +1,4688 @@
+// =============================================================================
+//  스마트 사이트 (Smart Site) — 현장 · 인력 관리 앱 UI
+// =============================================================================
+//
+//  ▶ 실행 방법
+//    1) 터미널에서  flutter create smart_site_app
+//    2) 이 파일을  smart_site_app/lib/main.dart  에 덮어쓰기
+//    3) cd smart_site_app && flutter run   (아이폰 / 안드로이드 / 웹 / 데스크톱)
+//
+//  ▶ 이 파일의 구성 (아래 섹션 주석 순서대로 읽으면 됩니다)
+//    [1] 앱 진입점 · 테마 · 공통 색상
+//    [2] 모델 (Project, AttendanceRecord, SiteLog, SitePhoto, MaterialUsage)
+//    [3] 인메모리 상태 (AppState) + 상태 공급 (AppScope)
+//    [4] 공통 위젯 (AppCard, SectionHeader, StatusPill, PhotoThumb, KpiCard ...)
+//    [5] 날짜 · 시간 포맷 유틸
+//    [6] 앱 셸 (상단 모드 전환 + 하단 NavigationBar)
+//    [7] 직원 모드 1 — 출근 체크
+//    [8] 직원 모드 2 — 현장 일지
+//    [9] 관리자 모드 1 — 대시보드
+//   [10] 관리자 모드 2 — 프로젝트 관리
+//   [11] 프로젝트 생성 다이얼로그
+//
+//  ▶ 지금 단계의 특징
+//    - 추가 패키지 없이 material.dart 만 사용합니다.
+//    - 데이터는 AppState 안의 인메모리 리스트입니다.
+//      앱을 끄면 더미데이터 상태로 돌아갑니다. → Firebase 연동 시
+//      AppState 의 각 메서드(checkIn, addSiteLog, addProject ...) 안에서
+//      Firestore 쓰기로 바꾸면 화면 코드는 그대로 둘 수 있습니다.
+//    - 현장 사진은 image_picker 없이 "샘플 사진 카드"로 동작합니다.
+//      실제 연결 지점은 [8]번 섹션의 주석 두 곳([image_picker 연결 지점])에 표시했습니다.
+//    - 직원 출근에는 현장 선택이 없습니다. 현장별 인력은 프로젝트의 '배정 인원'
+//      (Project.assignedEmployeeNames)으로 관리하고, 현장 일지의 투입 인원 기본값이 됩니다.
+//    - 날짜 선택기(showDatePicker)는 기본이 영어입니다. 한국어로 바꾸려면
+//      pubspec.yaml 에 flutter_localizations 를 추가하고 MaterialApp 에
+//      localizationsDelegates / supportedLocales(locale: Locale('ko')) 를 지정하세요.
+//      (이번 단계는 "패키지 추가 없이"가 조건이라 달력 자체는 기본 로케일을 씁니다.)
+// =============================================================================
+
+import 'package:flutter/material.dart';
+
+void main() {
+  runApp(const SmartSiteApp());
+}
+
+// -----------------------------------------------------------------------------
+// [1] 테마 · 공통 색상
+// -----------------------------------------------------------------------------
+
+/// 앱 전체의 기준 색. 현장 앱답게 차분한 딥블루를 씁니다.
+const Color kSeedColor = Color(0xFF14539A);
+
+/// 출퇴근 상태 색 — 달력 점·배지에서 같은 의미로 씁니다.
+/// (근무중 = 초록, 퇴근 완료 = 파랑 : StatusPill 과 같은 규칙)
+const Color kWorkingColor = Color(0xFF1E9E6A);
+const Color kCheckedOutColor = Color(0xFF2C7BE5);
+
+/// 현장 사진 샘플 썸네일에 쓰는 그라데이션 팔레트 (실제 사진 대신 쓰는 임시 표현)
+const List<List<Color>> kPhotoPalettes = <List<Color>>[
+  <Color>[Color(0xFF3C6E9E), Color(0xFF9BBCDA)],
+  <Color>[Color(0xFF8A6A3B), Color(0xFFD6BD95)],
+  <Color>[Color(0xFF4A6350), Color(0xFFAEC7B0)],
+  <Color>[Color(0xFF6B5B7B), Color(0xFFC2B3D1)],
+  <Color>[Color(0xFF8C4A3C), Color(0xFFDDAE9D)],
+  <Color>[Color(0xFF3E5A63), Color(0xFFA8C2C8)],
+];
+
+/// 팔레트와 짝을 이루는 아이콘 (공사 현장 느낌)
+const List<IconData> kPhotoIcons = <IconData>[
+  Icons.construction_rounded,
+  Icons.layers_rounded,
+  Icons.warehouse_rounded,
+  Icons.fence_rounded,
+  Icons.health_and_safety_rounded,
+  Icons.plumbing_rounded,
+];
+
+/// 샘플 사진 캡션 후보
+const List<String> kSamplePhotoCaptions = <String>[
+  '기초 철근 배근',
+  '콘크리트 타설',
+  '자재 적치 상태',
+  '거푸집 조립',
+  '안전 점검',
+  '배관 · 전기 작업',
+];
+
+/// 밝은 테마 하나만 사용합니다. (다크 테마는 이후 확장 지점)
+ThemeData buildAppTheme() {
+  final ColorScheme scheme = ColorScheme.fromSeed(
+    seedColor: kSeedColor,
+    brightness: Brightness.light,
+  );
+
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: scheme,
+    scaffoldBackgroundColor: const Color(0xFFF2F4F8),
+    appBarTheme: AppBarTheme(
+      backgroundColor: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      titleTextStyle: TextStyle(
+        color: scheme.onSurface,
+        fontSize: 20,
+        fontWeight: FontWeight.w800,
+        letterSpacing: -0.4,
+      ),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: scheme.surface,
+      surfaceTintColor: Colors.transparent,
+      indicatorColor: scheme.primaryContainer,
+      elevation: 0,
+      height: 68,
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: scheme.surfaceContainerHighest,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide.none,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: scheme.primary, width: 1.6),
+      ),
+    ),
+    snackBarTheme: const SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+    ),
+    dividerTheme: DividerThemeData(
+      color: scheme.outlineVariant,
+      thickness: 1,
+      space: 1,
+    ),
+  );
+}
+
+class SmartSiteApp extends StatefulWidget {
+  const SmartSiteApp({super.key});
+
+  @override
+  State<SmartSiteApp> createState() => _SmartSiteAppState();
+}
+
+class _SmartSiteAppState extends State<SmartSiteApp> {
+  // 앱이 살아 있는 동안 유지되는 단일 상태 객체.
+  final AppState _state = AppState();
+
+  @override
+  void dispose() {
+    _state.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: '스마트 사이트',
+      debugShowCheckedModeBanner: false,
+      theme: buildAppTheme(),
+      home: AppScope(
+        state: _state,
+        child: const RootShell(),
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [2] 모델
+// -----------------------------------------------------------------------------
+
+/// 상단에서 전환하는 두 가지 앱 모드
+enum AppMode { employee, admin }
+
+/// 프로젝트(현장) 상태
+enum ProjectStatus {
+  active('진행중'),
+  completed('완료');
+
+  const ProjectStatus(this.label);
+  final String label;
+}
+
+/// 현장(프로젝트)
+class Project {
+  const Project({
+    required this.id,
+    required this.name,
+    required this.address,
+    required this.client,
+    required this.startDate,
+    this.status = ProjectStatus.active,
+    this.assignedEmployeeNames = const <String>[],
+  });
+
+  final String id;
+  final String name;
+  final String address;
+  final String client;
+  final DateTime startDate;
+  final ProjectStatus status;
+
+  /// 이 현장에 배정된 회사 직원 이름.
+  /// 출근할 때 고르는 값이 아니라, 프로젝트 상세에서 인원을 골라 넣고 빼는 값입니다.
+  /// 현장 일지를 쓸 때 이 현장을 고르면 투입 인원 기본값으로 채워집니다.
+  final List<String> assignedEmployeeNames;
+
+  bool get isActive => status == ProjectStatus.active;
+
+  Project copyWith({
+    String? name,
+    String? address,
+    String? client,
+    ProjectStatus? status,
+    List<String>? assignedEmployeeNames,
+  }) {
+    return Project(
+      id: id,
+      name: name ?? this.name,
+      address: address ?? this.address,
+      client: client ?? this.client,
+      startDate: startDate,
+      status: status ?? this.status,
+      assignedEmployeeNames:
+          assignedEmployeeNames ?? this.assignedEmployeeNames,
+    );
+  }
+}
+
+/// 출퇴근 기록 한 건 (퇴근 전이면 checkOut == null)
+///
+/// 직원은 출근할 때 현장을 고르지 않습니다. 근무 현장과 투입 인원은
+/// 프로젝트 배정(Project.assignedEmployeeNames)과 현장 일지에서 관리합니다.
+class AttendanceRecord {
+  const AttendanceRecord({
+    required this.id,
+    required this.employeeName,
+    required this.checkIn,
+    this.checkOut,
+  });
+
+  final String id;
+  final String employeeName;
+  final DateTime checkIn;
+  final DateTime? checkOut;
+
+  bool get isWorking => checkOut == null;
+
+  Duration get workedDuration => (checkOut ?? DateTime.now()).difference(checkIn);
+
+  AttendanceRecord withCheckOut(DateTime time) {
+    return AttendanceRecord(
+      id: id,
+      employeeName: employeeName,
+      checkIn: checkIn,
+      checkOut: time,
+    );
+  }
+}
+
+/// 현장 사진 한 장.
+/// 지금은 실제 파일 경로 대신 팔레트 인덱스로 "샘플 사진"을 그립니다.
+/// image_picker 를 붙일 때는 `final String? path;` 필드를 추가하고
+/// PhotoThumb 안의 그라데이션을 Image.file 로 바꾸면 됩니다.
+class SitePhoto {
+  const SitePhoto({
+    required this.id,
+    required this.caption,
+    required this.paletteIndex,
+  });
+
+  final String id;
+  final String caption;
+  final int paletteIndex;
+}
+
+/// 자재 사용내역 한 줄
+class MaterialUsage {
+  const MaterialUsage({
+    required this.name,
+    required this.quantity,
+    required this.unit,
+  });
+
+  final String name;
+  final double quantity;
+  final String unit;
+
+  /// 12.0 → "12", 3.5 → "3.5"
+  String get quantityText {
+    if (quantity == quantity.roundToDouble()) {
+      return quantity.toStringAsFixed(0);
+    }
+    return quantity.toStringAsFixed(1);
+  }
+
+  /// "시멘트 40포"
+  String get label => '$name $quantityText$unit';
+}
+
+/// 현장 일지 한 건
+class SiteLog {
+  const SiteLog({
+    required this.id,
+    required this.projectId,
+    required this.date,
+    required this.author,
+    required this.workerCount,
+    required this.createdAt,
+    this.workerNames = const <String>[],
+    this.materials = const <MaterialUsage>[],
+    this.photos = const <SitePhoto>[],
+    this.memo = '',
+  });
+
+  final String id;
+  final String projectId;
+
+  /// 작업 날짜 (일지의 대상 날짜)
+  final DateTime date;
+  final String author;
+  final int workerCount;
+  final List<String> workerNames;
+  final List<MaterialUsage> materials;
+  final List<SitePhoto> photos;
+  final String memo;
+
+  /// 실제 저장 시각 (정렬용)
+  final DateTime createdAt;
+}
+
+/// 직원 정보
+class Employee {
+  const Employee({required this.name, required this.role});
+
+  final String name;
+  final String role;
+}
+
+// -----------------------------------------------------------------------------
+// [3] 인메모리 상태 + 상태 공급
+// -----------------------------------------------------------------------------
+
+/// 앱의 모든 데이터와 동작을 한 곳에 모은 상태 객체.
+///
+/// 화면에서는 `AppScope.of(context)` 로 꺼내 쓰고, 상태가 바뀌면
+/// notifyListeners() 덕분에 화면이 자동으로 다시 그려집니다.
+class AppState extends ChangeNotifier {
+  AppState() {
+    _seedDummyData();
+  }
+
+  /// 지금 로그인한 직원이라고 가정하는 이름 (로그인 기능은 다음 단계)
+  static const String currentEmployee = '김민수';
+
+  final List<Project> projects = <Project>[];
+  final List<SiteLog> logs = <SiteLog>[];
+  final List<AttendanceRecord> attendance = <AttendanceRecord>[];
+  final List<Employee> employees = <Employee>[];
+
+  int _sequence = 1000;
+  String _nextId(String prefix) => '$prefix-${_sequence++}';
+
+  // ── 조회 ────────────────────────────────────────────────────────────────────
+
+  List<Project> get activeProjects =>
+      projects.where((Project p) => p.isActive).toList();
+
+  Project? projectById(String id) {
+    for (final Project p in projects) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  /// 오늘 이 직원의 출근 기록 (없으면 null)
+  AttendanceRecord? todayRecordFor(String employee) {
+    final DateTime now = DateTime.now();
+    for (final AttendanceRecord r in attendance) {
+      if (r.employeeName == employee && isSameDay(r.checkIn, now)) {
+        return r;
+      }
+    }
+    return null;
+  }
+
+  /// 오늘 출근해서 아직 퇴근하지 않은 직원인지 (직원 선택 칩의 '출근중' 배지)
+  bool isWorkingToday(String employee) {
+    final AttendanceRecord? record = todayRecordFor(employee);
+    return record != null && record.checkOut == null;
+  }
+
+  /// 특정 날짜의 이 직원 출근 기록 (달력에서 날짜별로 조회할 때 사용)
+  AttendanceRecord? recordForDay(String employee, DateTime day) {
+    AttendanceRecord? found;
+    for (final AttendanceRecord r in attendance) {
+      if (r.employeeName == employee && isSameDay(r.checkIn, day)) {
+        found = r;
+      }
+    }
+    return found;
+  }
+
+  /// 그 달에 출근 기록이 있는 날짜 수 (달력 요약용)
+  int workedDayCountInMonth(String employee, DateTime month) {
+    return attendance
+        .where((AttendanceRecord r) =>
+            r.employeeName == employee && isSameMonth(r.checkIn, month))
+        .map((AttendanceRecord r) => dayOf(r.checkIn))
+        .toSet()
+        .length;
+  }
+
+  int logCountForProject(String projectId) =>
+      logs.where((SiteLog l) => l.projectId == projectId).length;
+
+  /// 이 프로젝트 일지에 등장한 작업자(작성자 포함) 이름 집합
+  Set<String> workersOfProject(String projectId) {
+    final Set<String> names = <String>{};
+    for (final SiteLog l in logs) {
+      if (l.projectId != projectId) continue;
+      names.add(l.author);
+      names.addAll(l.workerNames);
+    }
+    return names;
+  }
+
+  /// 대시보드 KPI — 오늘 출근 인원 (사람 기준, 중복 제거)
+  int get todayCheckInCount {
+    final DateTime now = DateTime.now();
+    return attendance
+        .where((AttendanceRecord r) => isSameDay(r.checkIn, now))
+        .map((AttendanceRecord r) => r.employeeName)
+        .toSet()
+        .length;
+  }
+
+  /// 대시보드 KPI — 진행 중 프로젝트 수
+  int get activeProjectCount => activeProjects.length;
+
+  /// 대시보드 KPI — 오늘 등록된 일지 수 (작업 날짜 기준)
+  int get todayLogCount {
+    final DateTime now = DateTime.now();
+    return logs.where((SiteLog l) => isSameDay(l.date, now)).length;
+  }
+
+  // ── 변경 동작 ───────────────────────────────────────────────────────────────
+
+  /// 출근 처리 — 현장을 고르지 않고 시각만 기록합니다.
+  void checkIn({String employee = currentEmployee}) {
+    attendance.add(
+      AttendanceRecord(
+        id: _nextId('att'),
+        employeeName: employee,
+        checkIn: DateTime.now(),
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// 퇴근 처리 — 오늘 퇴근하지 않은 기록을 찾아 시각을 채웁니다.
+  void checkOut({String employee = currentEmployee}) {
+    final DateTime now = DateTime.now();
+    final int index = attendance.indexWhere((AttendanceRecord r) =>
+        r.employeeName == employee &&
+        isSameDay(r.checkIn, now) &&
+        r.checkOut == null);
+    if (index == -1) return;
+    attendance[index] = attendance[index].withCheckOut(now);
+    notifyListeners();
+  }
+
+  /// 현장 일지 저장 — 저장 즉시 관리자 대시보드에도 반영됩니다.
+  SiteLog addSiteLog({
+    required String projectId,
+    required DateTime date,
+    required int workerCount,
+    required List<String> workerNames,
+    required List<MaterialUsage> materials,
+    required List<SitePhoto> photos,
+    required String memo,
+    String author = currentEmployee,
+  }) {
+    final SiteLog log = SiteLog(
+      id: _nextId('log'),
+      projectId: projectId,
+      date: date,
+      author: author,
+      workerCount: workerCount,
+      workerNames: List<String>.unmodifiable(workerNames),
+      materials: List<MaterialUsage>.unmodifiable(materials),
+      photos: List<SitePhoto>.unmodifiable(photos),
+      memo: memo,
+      createdAt: DateTime.now(),
+    );
+    logs.add(log);
+    notifyListeners();
+    return log;
+  }
+
+  /// 새 프로젝트 추가
+  Project addProject({
+    required String name,
+    required String address,
+    required String client,
+  }) {
+    final Project project = Project(
+      id: _nextId('p'),
+      name: name,
+      address: address,
+      client: client,
+      startDate: DateTime.now(),
+      status: ProjectStatus.active,
+    );
+    projects.add(project);
+    notifyListeners();
+    return project;
+  }
+
+  /// 진행중 ↔ 완료 상태 전환
+  void toggleProjectStatus(String projectId) {
+    final int index = projects.indexWhere((Project p) => p.id == projectId);
+    if (index == -1) return;
+    final Project current = projects[index];
+    projects[index] = current.copyWith(
+      status: current.isActive ? ProjectStatus.completed : ProjectStatus.active,
+    );
+    notifyListeners();
+  }
+
+  /// 프로젝트 배정 인원에 직원을 넣거나 뺍니다.
+  void toggleProjectMember(String projectId, String employeeName) {
+    final int index = projects.indexWhere((Project p) => p.id == projectId);
+    if (index == -1) return;
+    final Project current = projects[index];
+    final List<String> names = List<String>.of(current.assignedEmployeeNames);
+    if (names.contains(employeeName)) {
+      names.remove(employeeName);
+    } else {
+      names.add(employeeName);
+    }
+    projects[index] = current.copyWith(
+      assignedEmployeeNames: List<String>.unmodifiable(names),
+    );
+    notifyListeners();
+  }
+
+  /// 새 사진 id 발급 (샘플 사진용)
+  String nextPhotoId() => _nextId('photo');
+
+  // ── 더미데이터 ──────────────────────────────────────────────────────────────
+
+  void _seedDummyData() {
+    final DateTime now = DateTime.now();
+    final DateTime today = DateTime(now.year, now.month, now.day);
+
+    projects.addAll(<Project>[
+      Project(
+        id: 'p1',
+        name: '하남 A-2 물류센터 신축',
+        address: '경기 하남시 망월동 1123',
+        client: '대한건설(주)',
+        startDate: DateTime(2026, 9, 1),
+        assignedEmployeeNames: const <String>['김민수', '이수진', '최영호'],
+      ),
+      Project(
+        id: 'p2',
+        name: '성남 판교 근생 신축',
+        address: '경기 성남시 판교동 21',
+        client: '테스트기업',
+        startDate: DateTime(2026, 10, 12),
+        assignedEmployeeNames: const <String>['박지훈'],
+      ),
+      Project(
+        id: 'p3',
+        name: '서울 서초 오피스 리모델링',
+        address: '서울 서초구 서초대로 100',
+        client: '서초개발',
+        startDate: DateTime(2026, 7, 3),
+        status: ProjectStatus.completed,
+      ),
+      Project(
+        id: 'p4',
+        name: '수원 영통 창고 보수',
+        address: '경기 수원시 영통구 매탄동 55',
+        client: '개인 발주',
+        startDate: DateTime(2026, 6, 20),
+        status: ProjectStatus.completed,
+      ),
+    ]);
+
+    employees.addAll(const <Employee>[
+      Employee(name: '김민수', role: '철근 · 콘크리트'),
+      Employee(name: '박지훈', role: '형틀 목공'),
+      Employee(name: '이수진', role: '안전관리'),
+      Employee(name: '최영호', role: '전기 · 설비'),
+    ]);
+
+    // 오늘: 나(김민수)는 아직 출근 전, 나머지 3명은 출근한 상태
+    attendance.addAll(<AttendanceRecord>[
+      AttendanceRecord(
+        id: 'att-1',
+        employeeName: '박지훈',
+        checkIn: today.add(const Duration(hours: 7, minutes: 58)),
+      ),
+      AttendanceRecord(
+        id: 'att-2',
+        employeeName: '이수진',
+        checkIn: today.add(const Duration(hours: 8, minutes: 5)),
+      ),
+      AttendanceRecord(
+        id: 'att-3',
+        employeeName: '최영호',
+        checkIn: today.add(const Duration(hours: 8, minutes: 40)),
+      ),
+    ]);
+
+    // 나(김민수)의 지난달 · 이번 달 출근 기록 — 월간 달력이 여러 날짜로 채워지도록
+    _seedMyAttendanceHistory(today);
+
+    logs.addAll(<SiteLog>[
+      // 오늘 일지 2건
+      SiteLog(
+        id: 'log-1',
+        projectId: 'p1',
+        date: today,
+        author: '이수진',
+        workerCount: 8,
+        workerNames: const <String>['이수진', '박지훈', '최영호'],
+        materials: const <MaterialUsage>[
+          MaterialUsage(name: '시멘트', quantity: 40, unit: '포'),
+          MaterialUsage(name: '철근', quantity: 12, unit: '톤'),
+          MaterialUsage(name: '합판', quantity: 30, unit: '장'),
+        ],
+        photos: const <SitePhoto>[
+          SitePhoto(id: 'photo-1', caption: '기초 철근 배근', paletteIndex: 0),
+          SitePhoto(id: 'photo-2', caption: '콘크리트 타설', paletteIndex: 1),
+          SitePhoto(id: 'photo-3', caption: '안전 점검', paletteIndex: 4),
+        ],
+        memo: '오전에 2층 슬래브 철근 배근 완료. 오후 타설은 레미콘 3대 도착 후 진행 예정.',
+        createdAt: today.add(const Duration(hours: 18, minutes: 10)),
+      ),
+      SiteLog(
+        id: 'log-2',
+        projectId: 'p2',
+        date: today,
+        author: '박지훈',
+        workerCount: 4,
+        workerNames: const <String>['박지훈', '최영호'],
+        materials: const <MaterialUsage>[
+          MaterialUsage(name: '목재', quantity: 25, unit: '장'),
+          MaterialUsage(name: '못', quantity: 5, unit: 'kg'),
+        ],
+        photos: const <SitePhoto>[
+          SitePhoto(id: 'photo-4', caption: '거푸집 조립', paletteIndex: 3),
+          SitePhoto(id: 'photo-5', caption: '자재 적치 상태', paletteIndex: 2),
+        ],
+        memo: '1층 벽체 거푸집 조립 70% 진행. 자재는 내일 오전 추가 반입 필요.',
+        createdAt: today.add(const Duration(hours: 17, minutes: 40)),
+      ),
+      // 어제 일지
+      SiteLog(
+        id: 'log-3',
+        projectId: 'p1',
+        date: today.subtract(const Duration(days: 1)),
+        author: '김민수',
+        workerCount: 7,
+        workerNames: const <String>['김민수', '이수진'],
+        materials: const <MaterialUsage>[
+          MaterialUsage(name: '시멘트', quantity: 28, unit: '포'),
+          MaterialUsage(name: '모래', quantity: 3.5, unit: '톤'),
+        ],
+        photos: const <SitePhoto>[
+          SitePhoto(id: 'photo-6', caption: '기초 철근 배근', paletteIndex: 0),
+        ],
+        memo: '1층 바닥 정리 및 기초 철근 배근 착수.',
+        createdAt: today.subtract(const Duration(days: 1)).add(const Duration(hours: 18)),
+      ),
+      // 그저께 일지
+      SiteLog(
+        id: 'log-4',
+        projectId: 'p2',
+        date: today.subtract(const Duration(days: 2)),
+        author: '김민수',
+        workerCount: 3,
+        workerNames: const <String>['김민수'],
+        materials: const <MaterialUsage>[
+          MaterialUsage(name: '레미콘', quantity: 6, unit: '대'),
+          MaterialUsage(name: '철근', quantity: 4, unit: '톤'),
+        ],
+        photos: const <SitePhoto>[
+          SitePhoto(id: 'photo-7', caption: '콘크리트 타설', paletteIndex: 1),
+          SitePhoto(id: 'photo-8', caption: '배관 · 전기 작업', paletteIndex: 5),
+        ],
+        memo: '기초 콘크리트 타설 완료. 양생 3일 예정.',
+        createdAt: today.subtract(const Duration(days: 2)).add(const Duration(hours: 17, minutes: 30)),
+      ),
+      // 5일 전 (완료 프로젝트)
+      SiteLog(
+        id: 'log-5',
+        projectId: 'p3',
+        date: today.subtract(const Duration(days: 5)),
+        author: '최영호',
+        workerCount: 2,
+        workerNames: const <String>['최영호'],
+        materials: const <MaterialUsage>[
+          MaterialUsage(name: '전선', quantity: 300, unit: 'm'),
+        ],
+        photos: const <SitePhoto>[
+          SitePhoto(id: 'photo-9', caption: '배관 · 전기 작업', paletteIndex: 5),
+        ],
+        memo: '리모델링 마무리 전기 배선 정리. 최종 점검 완료.',
+        createdAt: today.subtract(const Duration(days: 5)).add(const Duration(hours: 16)),
+      ),
+    ]);
+  }
+
+  /// 지난달 · 이번 달(어제까지)의 출근 기록을 채웁니다.
+  /// 달력이 여러 날짜로 채워지고, 이전 달 이동도 확인할 수 있게 합니다.
+  /// 오늘은 건드리지 않습니다. (출근하기 전 상태 유지)
+  void _seedMyAttendanceHistory(DateTime today) {
+    final DateTime lastMonth = DateTime(today.year, today.month - 1, 1);
+    _seedAttendanceMonth(lastMonth.year, lastMonth.month, today);
+    _seedAttendanceMonth(today.year, today.month, today);
+  }
+
+  /// 한 달치 출근 기록 — 평일 위주로 채우고, 두 번째 토요일만 반나절 근무합니다.
+  /// 한 달에 한두 번은 휴무(기록 없음)로 비워 실제 기록처럼 보이게 합니다.
+  void _seedAttendanceMonth(int year, int month, DateTime today) {
+    const List<int> checkInMinutes = <int>[2, 15, 0, 8, 22, 5, 18, 11];
+    const List<int> checkOutHours = <int>[17, 16, 18, 17, 16, 17, 18, 17];
+    const List<int> checkOutMinutes = <int>[20, 45, 5, 30, 50, 10, 40, 15];
+
+    final DateTime firstDay = DateTime(year, month, 1);
+    final int lastDay = DateTime(year, month + 1, 0).day;
+    int slot = month;
+
+    for (int dayNumber = 1; dayNumber <= lastDay; dayNumber++) {
+      final DateTime day = DateTime(year, month, dayNumber);
+      if (!day.isBefore(today)) break;
+      if (day.weekday == DateTime.saturday || day.weekday == DateTime.sunday) {
+        continue;
+      }
+      if (slot % 11 == 5) {
+        slot++;
+        continue;
+      }
+      final int index = slot % checkInMinutes.length;
+      attendance.add(
+        AttendanceRecord(
+          id: 'att-h${twoDigits(month)}${twoDigits(dayNumber)}',
+          employeeName: currentEmployee,
+          checkIn: day.add(Duration(hours: 8, minutes: checkInMinutes[index])),
+          checkOut: day.add(
+            Duration(
+              hours: checkOutHours[index],
+              minutes: checkOutMinutes[index],
+            ),
+          ),
+        ),
+      );
+      slot++;
+    }
+
+    // 두 번째 토요일은 반나절 근무 (주말 기록도 달력에 보이도록)
+    DateTime saturday = firstDay;
+    while (saturday.weekday != DateTime.saturday) {
+      saturday = saturday.add(const Duration(days: 1));
+    }
+    saturday = saturday.add(const Duration(days: 7));
+    if (saturday.month == month && saturday.isBefore(today)) {
+      attendance.add(
+        AttendanceRecord(
+          id: 'att-h${twoDigits(month)}${twoDigits(saturday.day)}',
+          employeeName: currentEmployee,
+          checkIn: saturday.add(const Duration(hours: 8, minutes: 30)),
+          checkOut: saturday.add(const Duration(hours: 13)),
+        ),
+      );
+    }
+  }
+}
+
+/// AppScope — InheritedNotifier 로 AppState 를 위젯 트리에 공급합니다.
+///
+/// - build 안에서는 `AppScope.of(context)` : 상태가 바뀌면 자동 리빌드
+/// - 콜백/이벤트 안에서는 `AppScope.read(context)` : 리빌드 없이 읽기만
+class AppScope extends InheritedNotifier<AppState> {
+  const AppScope({
+    super.key,
+    required AppState state,
+    required super.child,
+  }) : super(notifier: state);
+
+  static AppState of(BuildContext context) {
+    final AppScope? scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
+    assert(scope != null, 'AppScope 가 위젯 트리에 없습니다.');
+    return scope!.notifier!;
+  }
+
+  static AppState read(BuildContext context) {
+    final AppScope? scope = context.getInheritedWidgetOfExactType<AppScope>();
+    assert(scope != null, 'AppScope 가 위젯 트리에 없습니다.');
+    return scope!.notifier!;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [4] 공통 위젯
+// -----------------------------------------------------------------------------
+
+/// 흰 배경 + 둥근 모서리 + 얇은 테두리의 기본 카드.
+/// (Material + InkWell 이라서 탭하면 물결 효과도 그대로 나옵니다)
+class AppCard extends StatelessWidget {
+  const AppCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+    this.color,
+    this.onTap,
+    this.borderColor,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final Color? color;
+  final VoidCallback? onTap;
+  final Color? borderColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final Color cardColor = color ??
+        (theme.colorScheme.brightness == Brightness.light
+            ? Colors.white
+            : theme.colorScheme.surfaceContainerLow);
+
+    return Material(
+      color: cardColor,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(color: borderColor ?? theme.colorScheme.outlineVariant),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(padding: padding, child: child),
+      ),
+    );
+  }
+}
+
+/// 섹션 제목 + 설명 (+ 오른쪽 액세서리)
+class SectionHeader extends StatelessWidget {
+  const SectionHeader({
+    super.key,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    this.dense = false,
+  });
+
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                title,
+                style: (dense ? theme.textTheme.titleSmall : theme.textTheme.titleMedium)
+                    ?.copyWith(fontWeight: FontWeight.w700, letterSpacing: -0.2),
+              ),
+              if (subtitle != null) ...<Widget>[
+                const SizedBox(height: 3),
+                Text(
+                  subtitle!,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (trailing != null) ...<Widget>[const SizedBox(width: 8), trailing!],
+      ],
+    );
+  }
+}
+
+/// 상태 배지 (진행중 / 완료 / 근무중 ...)
+class StatusPill extends StatelessWidget {
+  const StatusPill({
+    super.key,
+    required this.label,
+    required this.color,
+    this.icon,
+  });
+
+  final String label;
+  final Color color;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: icon == null ? 10 : 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withAlpha(30),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (icon != null) ...<Widget>[
+            Icon(icon, size: 12, color: color),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 현장 사진 썸네일 (지금은 그라데이션 샘플 카드)
+class PhotoThumb extends StatelessWidget {
+  const PhotoThumb({
+    super.key,
+    required this.photo,
+    this.size = 88,
+    this.radius = 14,
+    this.onTap,
+    this.onDelete,
+  });
+
+  final SitePhoto photo;
+  final double size;
+  final double radius;
+  final VoidCallback? onTap;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Color> palette =
+        kPhotoPalettes[photo.paletteIndex % kPhotoPalettes.length];
+    final IconData icon = kPhotoIcons[photo.paletteIndex % kPhotoIcons.length];
+
+    // [image_picker 연결 지점 2] --------------------------------------------
+    // 실제 사진을 붙일 때는 아래 Container(그라데이션) 자리를
+    //   ClipRRect(borderRadius: BorderRadius.circular(radius),
+    //     child: Image.file(File(photo.path!), width: size, height: size,
+    //                       fit: BoxFit.cover))
+    // 로 바꾸고 SitePhoto 에 path 필드를 추가하면 됩니다.
+    // ----------------------------------------------------------------------
+    final Widget thumb = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        gradient: LinearGradient(
+          colors: palette,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          Center(
+            child: Icon(icon, size: size * 0.3, color: Colors.white70),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(7, 12, 7, 6),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.vertical(bottom: Radius.circular(radius)),
+                gradient: const LinearGradient(
+                  colors: <Color>[Colors.transparent, Colors.black45],
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                ),
+              ),
+              child: Text(
+                photo.caption,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          if (onDelete != null)
+            Positioned(
+              top: 4,
+              right: 4,
+              child: GestureDetector(
+                onTap: onDelete,
+                child: Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: const BoxDecoration(
+                    color: Colors.black45,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.close_rounded, size: 13, color: Colors.white),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    if (onTap == null) return thumb;
+    return GestureDetector(onTap: onTap, child: thumb);
+  }
+}
+
+/// 대시보드 KPI 카드
+class KpiCard extends StatelessWidget {
+  const KpiCard({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.unit,
+    required this.tone,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+  final String unit;
+  final Color tone;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: tone.withAlpha(28),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, size: 18, color: tone),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.8,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+              Text(
+                unit,
+                style: theme.textTheme.labelMedium
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelSmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 비어 있는 목록을 안내하는 카드
+class EmptyState extends StatelessWidget {
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return AppCard(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+      child: Column(
+        children: <Widget>[
+          Icon(icon, size: 34, color: theme.colorScheme.outline),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.4),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 원형 아이콘 + 한 줄 정보 (주소, 발주처 등)
+class InfoLine extends StatelessWidget {
+  const InfoLine({super.key, required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Icon(icon, size: 15, color: theme.colorScheme.onSurfaceVariant),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            text,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant, height: 1.35),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [5] 날짜 · 시간 포맷 유틸
+// -----------------------------------------------------------------------------
+
+const List<String> _kWeekdays = <String>['월', '화', '수', '목', '금', '토', '일'];
+
+String twoDigits(int value) => value.toString().padLeft(2, '0');
+
+/// 08:05
+String formatTime(DateTime time) => '${twoDigits(time.hour)}:${twoDigits(time.minute)}';
+
+/// 2026.11.30
+String formatDate(DateTime date) =>
+    '${date.year}.${twoDigits(date.month)}.${twoDigits(date.day)}';
+
+/// 2026년 11월 30일 (월)
+String formatKoreanDate(DateTime date) => '${date.year}년 ${date.month}월 ${date.day}일 '
+    '(${_kWeekdays[date.weekday - 1]})';
+
+/// 8시간 12분
+String formatDuration(Duration duration) {
+  final int hours = duration.inHours;
+  final int minutes = duration.inMinutes.remainder(60);
+  if (hours <= 0) return '$minutes분';
+  return '$hours시간 ${twoDigits(minutes)}분';
+}
+
+bool isSameDay(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month && a.day == b.day;
+
+/// 같은 달인지 비교 (달력 월 이동용)
+bool isSameMonth(DateTime a, DateTime b) =>
+    a.year == b.year && a.month == b.month;
+
+/// 날짜만 비교하기 위한 값 (연·월·일)
+DateTime dayOf(DateTime date) => DateTime(date.year, date.month, date.day);
+
+/// 필터/드롭다운에서 선택된 프로젝트를 안전하게 결정합니다.
+/// (선택값이 완료 처리되어 목록에서 빠졌다면 첫 진행중 프로젝트로 대체)
+Project? resolveProject(AppState state, String? preferredId) {
+  final List<Project> active = state.activeProjects;
+  if (active.isEmpty) return null;
+  for (final Project p in active) {
+    if (p.id == preferredId) return p;
+  }
+  return active.first;
+}
+
+/// 기준 날짜를 오늘/어제 같은 친근한 이름으로 표시
+String friendlyDateLabel(DateTime date) {
+  final DateTime today = dayOf(DateTime.now());
+  final String raw = formatKoreanDate(date);
+  final int diff = today.difference(dayOf(date)).inDays;
+  if (diff == 0) return '오늘 · $raw';
+  if (diff == 1) return '어제 · $raw';
+  return raw;
+}
+
+// -----------------------------------------------------------------------------
+// [6] 앱 셸 — 상단 모드 전환 + 하단 NavigationBar
+// -----------------------------------------------------------------------------
+
+class RootShell extends StatefulWidget {
+  const RootShell({super.key});
+
+  @override
+  State<RootShell> createState() => _RootShellState();
+}
+
+class _RootShellState extends State<RootShell> {
+  AppMode _mode = AppMode.employee;
+
+  // 직원 모드 탭 인덱스 / 관리자 모드 탭 인덱스를 따로 기억합니다.
+  int _employeeTab = 0;
+  int _adminTab = 0;
+
+  /// IndexedStack 은 화면 4개를 모두 살려두므로,
+  /// 모드를 오가도 입력 중이던 일지 내용이 사라지지 않습니다.
+  int get _stackIndex => _mode == AppMode.employee ? _employeeTab : 2 + _adminTab;
+
+  int get _navIndex => _mode == AppMode.employee ? _employeeTab : _adminTab;
+
+  bool get _showProjectFab => _mode == AppMode.admin && _adminTab == 1;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return Scaffold(
+      appBar: AppBar(
+        toolbarHeight: 66,
+        titleSpacing: 20,
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            const Text('스마트 사이트'),
+            const SizedBox(height: 2),
+            Text(
+              '현장 · 인력 관리',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+                letterSpacing: 0.2,
+              ),
+            ),
+          ],
+        ),
+        actions: <Widget>[
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: CircleAvatar(
+              radius: 18,
+              backgroundColor: theme.colorScheme.primaryContainer,
+              child: Text(
+                AppState.currentEmployee.substring(0, 1),
+                style: theme.textTheme.labelLarge?.copyWith(
+                  color: theme.colorScheme.onPrimaryContainer,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(58),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<AppMode>(
+                showSelectedIcon: false,
+                segments: const <ButtonSegment<AppMode>>[
+                  ButtonSegment<AppMode>(
+                    value: AppMode.employee,
+                    label: Text('직원 모드'),
+                    icon: Icon(Icons.badge_outlined, size: 18),
+                  ),
+                  ButtonSegment<AppMode>(
+                    value: AppMode.admin,
+                    label: Text('관리자 모드'),
+                    icon: Icon(Icons.space_dashboard_outlined, size: 18),
+                  ),
+                ],
+                selected: <AppMode>{_mode},
+                onSelectionChanged: (Set<AppMode> selection) {
+                  setState(() => _mode = selection.first);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+      body: IndexedStack(
+        index: _stackIndex,
+        children: const <Widget>[
+          EmployeeCheckInTab(),
+          EmployeeLogTab(),
+          AdminDashboardTab(),
+          AdminProjectsTab(),
+        ],
+      ),
+      floatingActionButton: _showProjectFab
+          ? FloatingActionButton.extended(
+              onPressed: () => _openCreateProjectDialog(context),
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('프로젝트 생성'),
+            )
+          : null,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _navIndex,
+        onDestinationSelected: (int index) {
+          setState(() {
+            if (_mode == AppMode.employee) {
+              _employeeTab = index;
+            } else {
+              _adminTab = index;
+            }
+          });
+        },
+        destinations: _mode == AppMode.employee
+            ? const <NavigationDestination>[
+                NavigationDestination(
+                  icon: Icon(Icons.fingerprint_outlined),
+                  selectedIcon: Icon(Icons.fingerprint),
+                  label: '출근 체크',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.edit_note_outlined),
+                  selectedIcon: Icon(Icons.edit_note),
+                  label: '현장 일지',
+                ),
+              ]
+            : const <NavigationDestination>[
+                NavigationDestination(
+                  icon: Icon(Icons.dashboard_outlined),
+                  selectedIcon: Icon(Icons.dashboard),
+                  label: '대시보드',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.apartment_outlined),
+                  selectedIcon: Icon(Icons.apartment),
+                  label: '프로젝트',
+                ),
+              ],
+      ),
+    );
+  }
+
+  Future<void> _openCreateProjectDialog(BuildContext context) async {
+    final _ProjectDraft? draft = await showDialog<_ProjectDraft>(
+      context: context,
+      builder: (BuildContext dialogContext) => const CreateProjectDialog(),
+    );
+    if (draft == null) return;
+    if (!context.mounted) return;
+
+    final AppState state = AppScope.read(context);
+    final Project project = state.addProject(
+      name: draft.name,
+      address: draft.address.isEmpty ? '주소 미등록' : draft.address,
+      client: draft.client.isEmpty ? '발주처 미등록' : draft.client,
+    );
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('‘${project.name}’ 프로젝트가 추가되었습니다.')),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [7] 직원 모드 ① — 출근 체크
+// -----------------------------------------------------------------------------
+
+class EmployeeCheckInTab extends StatefulWidget {
+  const EmployeeCheckInTab({super.key});
+
+  @override
+  State<EmployeeCheckInTab> createState() => _EmployeeCheckInTabState();
+}
+
+class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
+  /// 달력에 보여줄 달 (항상 1일로 맞춤)
+  late DateTime _visibleMonth;
+
+  /// 달력에서 선택된 날짜 (하단 상세 카드에 표시)
+  late DateTime _selectedDay;
+
+  @override
+  void initState() {
+    super.initState();
+    final DateTime today = dayOf(DateTime.now());
+    _visibleMonth = DateTime(today.year, today.month);
+    _selectedDay = today;
+  }
+
+  void _showSnack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  /// 이전 달(-1) / 다음 달(+1) 로 이동합니다.
+  /// 이동한 달에 오늘이 있으면 오늘을, 아니면 그 달 1일을 선택합니다.
+  void _changeMonth(int delta) {
+    final DateTime moved =
+        DateTime(_visibleMonth.year, _visibleMonth.month + delta);
+    final DateTime today = dayOf(DateTime.now());
+    setState(() {
+      _visibleMonth = moved;
+      _selectedDay = isSameMonth(moved, today) ? today : moved;
+    });
+  }
+
+  void _selectDay(DateTime day) {
+    setState(() => _selectedDay = dayOf(day));
+  }
+
+  /// 오늘이 있는 달로 돌아가 오늘을 선택합니다.
+  void _focusToday() {
+    final DateTime today = dayOf(DateTime.now());
+    setState(() {
+      _visibleMonth = DateTime(today.year, today.month);
+      _selectedDay = today;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final AppState state = AppScope.of(context);
+    final DateTime now = DateTime.now();
+
+    final AttendanceRecord? todayRecord =
+        state.todayRecordFor(AppState.currentEmployee);
+    final AttendanceRecord? selectedRecord =
+        state.recordForDay(AppState.currentEmployee, _selectedDay);
+
+    final bool canCheckIn = todayRecord == null;
+    final bool canCheckOut = todayRecord != null && todayRecord.checkOut == null;
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+      children: <Widget>[
+        // ── 히어로 카드: 오늘 날짜 · 직원명 · 출퇴근 상태 · 버튼 ──────────
+        // 직원은 출근할 때 현장을 고르지 않습니다.
+        // 날짜·이름·상태·버튼만 한 카드에 깔끔하게 놓습니다.
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(24),
+            gradient: const LinearGradient(
+              colors: <Color>[Color(0xFF14406F), Color(0xFF2C7BE5)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Icon(Icons.calendar_today_rounded,
+                      size: 14, color: Colors.white70),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      formatKoreanDate(now),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  _heroStatusBadge(todayRecord),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '${AppState.currentEmployee}님, 안녕하세요',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 22,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.6,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _heroMessage(todayRecord),
+                style: const TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: _TimeBlock(
+                      label: '출근',
+                      time: todayRecord == null
+                          ? '--:--'
+                          : formatTime(todayRecord.checkIn),
+                      icon: Icons.login_rounded,
+                      active: todayRecord != null,
+                      color: kWorkingColor,
+                      onDark: true,
+                    ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 46,
+                    color: Colors.white.withAlpha(46),
+                  ),
+                  Expanded(
+                    child: _TimeBlock(
+                      label: '퇴근',
+                      time: todayRecord?.checkOut == null
+                          ? '--:--'
+                          : formatTime(todayRecord!.checkOut!),
+                      icon: Icons.logout_rounded,
+                      active: todayRecord?.checkOut != null,
+                      color: kCheckedOutColor,
+                      onDark: true,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: canCheckIn
+                          ? () {
+                              state.checkIn();
+                              _focusToday();
+                              _showSnack(
+                                  '출근 처리되었습니다 · ${formatTime(DateTime.now())}');
+                            }
+                          : null,
+                      icon: const Icon(Icons.fingerprint, size: 20),
+                      label: const Text('출근하기'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(50),
+                        backgroundColor: Colors.white,
+                        foregroundColor: const Color(0xFF14406F),
+                        disabledBackgroundColor: Colors.white.withAlpha(38),
+                        disabledForegroundColor: Colors.white54,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: canCheckOut
+                          ? () {
+                              state.checkOut();
+                              _focusToday();
+                              _showSnack(
+                                  '퇴근 처리되었습니다 · ${formatTime(DateTime.now())}');
+                            }
+                          : null,
+                      icon: const Icon(Icons.logout_rounded, size: 20),
+                      label: const Text('퇴근하기'),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size.fromHeight(50),
+                        backgroundColor: Colors.white.withAlpha(36),
+                        foregroundColor: Colors.white,
+                        disabledBackgroundColor: Colors.white.withAlpha(18),
+                        disabledForegroundColor: Colors.white38,
+                        side: BorderSide(color: Colors.white.withAlpha(90)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── 오늘의 출퇴근 타임라인 ────────────────────────────────────────
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SectionHeader(
+                title: '오늘의 출퇴근 타임라인',
+                subtitle: todayRecord == null
+                    ? '출근 버튼을 누르면 시각이 기록됩니다'
+                    : '실시간으로 갱신됩니다',
+                trailing: todayRecord != null && todayRecord.checkOut != null
+                    ? StatusPill(
+                        label: formatDuration(todayRecord.workedDuration),
+                        color: kCheckedOutColor,
+                      )
+                    : null,
+              ),
+              const SizedBox(height: 16),
+              TimelineRow(
+                icon: Icons.login_rounded,
+                title: '출근',
+                detail: todayRecord == null
+                    ? '아직 출근하지 않았습니다'
+                    : '${formatTime(todayRecord.checkIn)} · 출근 완료',
+                done: todayRecord != null,
+                color: kWorkingColor,
+              ),
+              TimelineRow(
+                icon: Icons.handyman_rounded,
+                title: '근무',
+                detail: todayRecord == null
+                    ? '출근 후 자동으로 시작됩니다'
+                    : todayRecord.checkOut == null
+                        ? '근무 중 · ${formatDuration(todayRecord.workedDuration)} 경과'
+                        : '총 ${formatDuration(todayRecord.workedDuration)} 근무',
+                done: todayRecord != null,
+                color: const Color(0xFFD98A1C),
+              ),
+              TimelineRow(
+                icon: Icons.logout_rounded,
+                title: '퇴근',
+                detail: todayRecord?.checkOut == null
+                    ? '아직 퇴근하지 않았습니다'
+                    : '${formatTime(todayRecord!.checkOut!)} · 퇴근 완료',
+                done: todayRecord?.checkOut != null,
+                color: kCheckedOutColor,
+                isLast: true,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // ── 월간 출근 달력 + 선택한 날짜 상세 ─────────────────────────────
+        SectionHeader(
+          title: '출근 기록',
+          subtitle: '${AppState.currentEmployee}님의 월간 출근 달력',
+          dense: true,
+          trailing: TextButton(
+            onPressed: _focusToday,
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            child: const Text('오늘'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        MonthlyAttendanceCalendar(
+          visibleMonth: _visibleMonth,
+          selectedDay: _selectedDay,
+          workedDayCount: state.workedDayCountInMonth(
+            AppState.currentEmployee,
+            _visibleMonth,
+          ),
+          recordOf: (DateTime day) =>
+              state.recordForDay(AppState.currentEmployee, day),
+          onSelectDay: _selectDay,
+          onPreviousMonth: () => _changeMonth(-1),
+          onNextMonth: () => _changeMonth(1),
+        ),
+        const SizedBox(height: 12),
+        AttendanceDayDetail(
+          day: _selectedDay,
+          record: selectedRecord,
+        ),
+      ],
+    );
+  }
+
+  /// 히어로 카드 문구 — 현장 이름 없이 출퇴근 상태만 말합니다.
+  String _heroMessage(AttendanceRecord? record) {
+    if (record == null) {
+      return '오늘은 아직 출근 전이에요. 아래 버튼을 눌러 출근을 기록하세요.';
+    }
+    if (record.checkOut == null) {
+      return '출근 ${formatTime(record.checkIn)} · 지금까지 '
+          '${formatDuration(record.workedDuration)} 근무했어요.';
+    }
+    return '오늘 근무 완료 · 총 ${formatDuration(record.workedDuration)} 수고하셨습니다.';
+  }
+
+  /// 히어로 카드 오른쪽 상태 배지 (어두운 배경용)
+  Widget _heroStatusBadge(AttendanceRecord? record) {
+    final String label;
+    final IconData icon;
+    if (record == null) {
+      label = '출근 전';
+      icon = Icons.schedule_rounded;
+    } else if (record.checkOut == null) {
+      label = '근무중 · ${formatTime(record.checkIn)}';
+      icon = Icons.play_circle_fill_rounded;
+    } else {
+      label = '퇴근 완료 · ${formatTime(record.checkOut!)}';
+      icon = Icons.check_circle_rounded;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: Colors.white.withAlpha(30),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: Colors.white24),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 12, color: Colors.white),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.1,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 월간 출근 달력 — 외부 패키지 없이 GridView 로 그립니다.
+/// 날짜를 누르면 [onSelectDay] 로 선택이 바뀌고, 선택된 날짜의 상세는
+/// 아래 [AttendanceDayDetail] 카드에서 보여 줍니다.
+class MonthlyAttendanceCalendar extends StatelessWidget {
+  const MonthlyAttendanceCalendar({
+    super.key,
+    required this.visibleMonth,
+    required this.selectedDay,
+    required this.workedDayCount,
+    required this.recordOf,
+    required this.onSelectDay,
+    required this.onPreviousMonth,
+    required this.onNextMonth,
+  });
+
+  /// 달력에 표시하는 달 (1일 기준)
+  final DateTime visibleMonth;
+
+  /// 현재 선택된 날짜
+  final DateTime selectedDay;
+
+  /// 그 달의 근무 일수 (헤더 요약)
+  final int workedDayCount;
+
+  /// 날짜별 출근 기록 조회 (기록이 없으면 null)
+  final AttendanceRecord? Function(DateTime day) recordOf;
+
+  final ValueChanged<DateTime> onSelectDay;
+  final VoidCallback onPreviousMonth;
+  final VoidCallback onNextMonth;
+
+  /// 일요일부터 시작하는 요일 라벨
+  static const List<String> _weekdayLabels = <String>[
+    '일',
+    '월',
+    '화',
+    '수',
+    '목',
+    '금',
+    '토',
+  ];
+  static const Color _sundayColor = Color(0xFFD64545);
+  static const Color _saturdayColor = Color(0xFF2C7BE5);
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final DateTime firstDay =
+        DateTime(visibleMonth.year, visibleMonth.month, 1);
+    final int leadingBlanks = firstDay.weekday % 7; // 일요일(7) → 0
+    final int daysInMonth =
+        DateTime(visibleMonth.year, visibleMonth.month + 1, 0).day;
+    final int cellCount = ((leadingBlanks + daysInMonth + 6) ~/ 7) * 7;
+
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
+      child: Column(
+        children: <Widget>[
+          _buildMonthHeader(theme),
+          const SizedBox(height: 4),
+          Row(
+            children: <Widget>[
+              for (int i = 0; i < 7; i++)
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      _weekdayLabels[i],
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: switch (i) {
+                          0 => _sundayColor,
+                          6 => _saturdayColor,
+                          _ => theme.colorScheme.onSurfaceVariant,
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            padding: EdgeInsets.zero,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 7,
+              mainAxisSpacing: 2,
+              crossAxisSpacing: 2,
+              mainAxisExtent: 50,
+            ),
+            itemCount: cellCount,
+            itemBuilder: (BuildContext context, int index) {
+              final int dayNumber = index - leadingBlanks + 1;
+              if (dayNumber < 1 || dayNumber > daysInMonth) {
+                return const SizedBox.shrink();
+              }
+              return _buildDayCell(
+                theme,
+                DateTime(visibleMonth.year, visibleMonth.month, dayNumber),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
+          _buildLegend(theme),
+        ],
+      ),
+    );
+  }
+
+  /// ‹ 2026년 11월 › 월 이동 헤더
+  Widget _buildMonthHeader(ThemeData theme) {
+    return Row(
+      children: <Widget>[
+        IconButton(
+          onPressed: onPreviousMonth,
+          tooltip: '이전 달',
+          visualDensity: VisualDensity.compact,
+          color: theme.colorScheme.onSurfaceVariant,
+          icon: const Icon(Icons.chevron_left_rounded),
+        ),
+        Expanded(
+          child: Column(
+            children: <Widget>[
+              Text(
+                '${visibleMonth.year}년 ${visibleMonth.month}월',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                '이 달 근무 $workedDayCount일',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        IconButton(
+          onPressed: onNextMonth,
+          tooltip: '다음 달',
+          visualDensity: VisualDensity.compact,
+          color: theme.colorScheme.onSurfaceVariant,
+          icon: const Icon(Icons.chevron_right_rounded),
+        ),
+      ],
+    );
+  }
+
+  /// 날짜 한 칸 — 오늘은 채운 원, 선택된 날은 테두리+배경, 기록은 아래 점으로
+  Widget _buildDayCell(ThemeData theme, DateTime day) {
+    final AttendanceRecord? record = recordOf(day);
+    final bool isToday = isSameDay(day, dayOf(DateTime.now()));
+    final bool isSelected = isSameDay(day, selectedDay);
+    final bool isSunday = day.weekday == DateTime.sunday;
+    final bool isSaturday = day.weekday == DateTime.saturday;
+
+    final Color numberColor = isToday
+        ? Colors.white
+        : isSunday
+            ? _sundayColor
+            : isSaturday
+                ? _saturdayColor
+                : theme.colorScheme.onSurface;
+
+    final String statusLabel = record == null
+        ? '출근 기록 없음'
+        : record.checkOut == null
+            ? '근무중'
+            : '퇴근 완료';
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: '${day.month}월 ${day.day}일, $statusLabel',
+      child: InkWell(
+        onTap: () => onSelectDay(day),
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          decoration: BoxDecoration(
+            color: isSelected ? theme.colorScheme.primary.withAlpha(18) : null,
+            borderRadius: BorderRadius.circular(14),
+            border: isSelected
+                ? Border.all(color: theme.colorScheme.primary, width: 1.6)
+                : null,
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: isToday
+                    ? BoxDecoration(
+                        color: theme.colorScheme.primary,
+                        shape: BoxShape.circle,
+                      )
+                    : null,
+                child: Text(
+                  '${day.day}',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: isToday || isSelected
+                        ? FontWeight.w800
+                        : FontWeight.w600,
+                    color: numberColor,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 3),
+              _buildStatusDot(record),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusDot(AttendanceRecord? record) {
+    if (record == null) {
+      return const SizedBox(width: 5, height: 5);
+    }
+    return Container(
+      width: 5,
+      height: 5,
+      decoration: BoxDecoration(
+        color: record.checkOut == null ? kWorkingColor : kCheckedOutColor,
+        shape: BoxShape.circle,
+      ),
+    );
+  }
+
+  Widget _buildLegend(ThemeData theme) {
+    Widget item(Color color, String label) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: theme.textTheme.labelSmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+          ),
+        ],
+      );
+    }
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        item(kWorkingColor, '근무중'),
+        const SizedBox(width: 13),
+        item(kCheckedOutColor, '퇴근 완료'),
+        const SizedBox(width: 13),
+        item(theme.colorScheme.primary, '오늘'),
+      ],
+    );
+  }
+}
+
+/// 선택한 날짜의 출근 상세 카드 (달력 아래)
+/// 현장 이름·주소 대신 출근 시각·퇴근 시각·총 근무시간·상태만 보여 줍니다.
+class AttendanceDayDetail extends StatelessWidget {
+  const AttendanceDayDetail({
+    super.key,
+    required this.day,
+    this.record,
+  });
+
+  final DateTime day;
+  final AttendanceRecord? record;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AttendanceRecord? record = this.record;
+
+    if (record == null) {
+      final bool isToday = isSameDay(day, dayOf(DateTime.now()));
+      return EmptyState(
+        icon: Icons.event_busy_rounded,
+        title: '선택한 날짜에는 출근 기록이 없습니다',
+        message: isToday
+            ? '${formatKoreanDate(day)}\n출근하기 버튼을 누르면 오늘 기록이 이곳에 표시됩니다.'
+            : '${formatKoreanDate(day)}\n다른 날짜를 눌러 출근 기록을 확인해 보세요.',
+      );
+    }
+
+    final bool isWorking = record.checkOut == null;
+
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  friendlyDateLabel(day),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              if (isWorking)
+                const StatusPill(
+                  label: '근무중',
+                  color: kWorkingColor,
+                  icon: Icons.play_circle_fill_rounded,
+                )
+              else
+                const StatusPill(
+                  label: '퇴근 완료',
+                  color: kCheckedOutColor,
+                  icon: Icons.check_circle_rounded,
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _TimeBlock(
+                  label: '출근',
+                  time: formatTime(record.checkIn),
+                  icon: Icons.login_rounded,
+                  active: true,
+                  color: kWorkingColor,
+                ),
+              ),
+              Container(
+                width: 1,
+                height: 46,
+                color: theme.colorScheme.outlineVariant,
+              ),
+              Expanded(
+                child: _TimeBlock(
+                  label: '퇴근',
+                  time: record.checkOut == null
+                      ? '--:--'
+                      : formatTime(record.checkOut!),
+                  icon: Icons.logout_rounded,
+                  active: record.checkOut != null,
+                  color: kCheckedOutColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  Icons.timer_outlined,
+                  size: 16,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '총 근무시간',
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                ),
+                const Spacer(),
+                Text(
+                  formatDuration(record.workedDuration),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    color:
+                        isWorking ? kWorkingColor : theme.colorScheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (isWorking) ...<Widget>[
+            const SizedBox(height: 10),
+            InfoLine(
+              icon: Icons.info_outline_rounded,
+              text: '아직 퇴근하지 않았습니다. 퇴근하면 총 근무시간이 마감됩니다.',
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 현장 선택 드롭다운 (현장 일지 화면용)
+/// 출근 체크에는 현장 선택이 없으므로 일지 화면에서만 씁니다.
+class ProjectDropdown extends StatelessWidget {
+  const ProjectDropdown({
+    super.key,
+    required this.projects,
+    required this.selectedId,
+    required this.onChanged,
+    this.hint = '현장을 선택하세요',
+    this.enabled = true,
+  });
+
+  final List<Project> projects;
+  final String? selectedId;
+  final ValueChanged<String?> onChanged;
+  final String hint;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: selectedId,
+          isExpanded: true,
+          hint: Text(hint, style: theme.textTheme.bodyMedium),
+          borderRadius: BorderRadius.circular(16),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+          items: projects
+              .map(
+                (Project p) => DropdownMenuItem<String>(
+                  value: p.id,
+                  child: Text(
+                    p.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              )
+              .toList(),
+          onChanged: enabled && projects.isNotEmpty ? onChanged : null,
+        ),
+      ),
+    );
+  }
+}
+
+/// 출근/퇴근 시각 블록
+/// [onDark] 를 켜면 어두운 히어로 카드 위에서도 잘 보이는 색을 씁니다.
+class _TimeBlock extends StatelessWidget {
+  const _TimeBlock({
+    required this.label,
+    required this.time,
+    required this.icon,
+    required this.active,
+    required this.color,
+    this.onDark = false,
+  });
+
+  final String label;
+  final String time;
+  final IconData icon;
+  final bool active;
+  final Color color;
+  final bool onDark;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final Color activeColor = onDark ? Colors.white : color;
+    final Color idleColor = onDark ? Colors.white38 : theme.colorScheme.outline;
+    final Color labelColor =
+        onDark ? Colors.white70 : theme.colorScheme.onSurfaceVariant;
+    final Color timeColor = !active
+        ? idleColor
+        : onDark
+            ? Colors.white
+            : theme.colorScheme.onSurface;
+
+    return Column(
+      children: <Widget>[
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(
+              icon,
+              size: 14,
+              color: active ? activeColor : idleColor,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: labelColor,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          time,
+          style: theme.textTheme.headlineSmall?.copyWith(
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+            color: timeColor,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 세로 타임라인 한 줄 (아이콘 + 연결선 + 내용)
+class TimelineRow extends StatelessWidget {
+  const TimelineRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.detail,
+    required this.done,
+    required this.color,
+    this.isLast = false,
+  });
+
+  final IconData icon;
+  final String title;
+  final String detail;
+  final bool done;
+  final Color color;
+  final bool isLast;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Column(
+          children: <Widget>[
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: done ? color : theme.colorScheme.surfaceContainerHighest,
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                icon,
+                size: 17,
+                color: done ? Colors.white : theme.colorScheme.outline,
+              ),
+            ),
+            if (!isLast)
+              Container(
+                width: 2,
+                height: 26,
+                color: done ? color.withAlpha(60) : theme.colorScheme.outlineVariant,
+              ),
+          ],
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: done
+                        ? theme.colorScheme.onSurface
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  detail,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 11.8,
+                  ),
+                ),
+                if (!isLast) const SizedBox(height: 10),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [8] 직원 모드 ② — 현장 일지
+// -----------------------------------------------------------------------------
+
+class EmployeeLogTab extends StatefulWidget {
+  const EmployeeLogTab({super.key});
+
+  @override
+  State<EmployeeLogTab> createState() => _EmployeeLogTabState();
+}
+
+class _EmployeeLogTabState extends State<EmployeeLogTab> {
+  // 일지 기본 정보
+  String? _projectId;
+  DateTime _date = dayOf(DateTime.now());
+
+  // 투입 인원
+  int _workerCount = 1;
+  final List<String> _workerNames = <String>[];
+  final TextEditingController _workerNameController = TextEditingController();
+
+  /// 첫 화면을 그리기 전에 기본 현장의 '배정 인원'을 한 번만 채웠는지
+  bool _assignedPrefilled = false;
+
+  // 자재
+  final TextEditingController _materialNameController = TextEditingController();
+  final TextEditingController _quantityController = TextEditingController();
+  String _unit = '포';
+  final List<MaterialUsage> _materials = <MaterialUsage>[];
+  static const List<String> _units = <String>[
+    '포',
+    '개',
+    '장',
+    'm²',
+    '톤',
+    'kg',
+    '롤',
+    '대',
+  ];
+
+  // 사진
+  final List<SitePhoto> _photos = <SitePhoto>[];
+  int _photoSeed = 0;
+
+  // 메모
+  final TextEditingController _memoController = TextEditingController();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_assignedPrefilled) return;
+    _assignedPrefilled = true;
+    // 첫 진입: 기본으로 잡힌 현장의 배정 인원을 투입 인원에 미리 채웁니다.
+    _applyAssignedWorkers(resolveProject(AppScope.of(context), _projectId));
+  }
+
+  @override
+  void dispose() {
+    _workerNameController.dispose();
+    _materialNameController.dispose();
+    _quantityController.dispose();
+    _memoController.dispose();
+    super.dispose();
+  }
+
+  void _showSnack(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  // ── 날짜 선택 ───────────────────────────────────────────────────────────────
+  Future<void> _pickDate() async {
+    final DateTime now = DateTime.now();
+    final DateTime? picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(now.year - 1, now.month, now.day),
+      lastDate: now.add(const Duration(days: 60)),
+      helpText: '작업 날짜 선택',
+    );
+    if (picked == null) return;
+    if (!mounted) return;
+    setState(() => _date = dayOf(picked));
+  }
+
+  // ── 작업자 이름 추가 ────────────────────────────────────────────────────────
+  void _addWorkerName() {
+    final String name = _workerNameController.text.trim();
+    if (name.isEmpty) return;
+    setState(() {
+      if (!_workerNames.contains(name)) {
+        _workerNames.add(name);
+      }
+      _workerNameController.clear();
+      // 이름을 등록하면 총 인원이 모자라지 않도록 자동 보정
+      if (_workerCount < _workerNames.length) {
+        _workerCount = _workerNames.length;
+      }
+    });
+  }
+
+  // ── 작업자 선택 ───────────────────────────────────────────────────────────
+  /// 회사 직원 칩을 눌렀을 때 —— 투입 인원에 넣거나 뺍니다.
+  void _toggleWorker(String name) {
+    setState(() {
+      if (_workerNames.contains(name)) {
+        _workerNames.remove(name);
+      } else {
+        _workerNames.add(name);
+      }
+      // 이름으로 넣은 인원이 총 인원보다 많아지지 않도록 맞춤
+      if (_workerCount < _workerNames.length) {
+        _workerCount = _workerNames.length;
+      }
+    });
+  }
+
+  /// 프로젝트에 배정된 인원을 투입 인원 기본값으로 채웁니다.
+  /// (배정 인원이 없는 현장이면 지금 입력을 그대로 둡니다)
+  void _applyAssignedWorkers(Project? project) {
+    final List<String> assigned =
+        project?.assignedEmployeeNames ?? const <String>[];
+    if (assigned.isEmpty) return;
+    _workerNames
+      ..clear()
+      ..addAll(assigned);
+    if (_workerCount < _workerNames.length) {
+      _workerCount = _workerNames.length;
+    }
+  }
+
+  /// 현장을 바꿀 때 —— 그 현장의 배정 인원을 다시 불러옵니다.
+  void _selectProject(Project? project) {
+    setState(() {
+      _projectId = project?.id;
+      _applyAssignedWorkers(project);
+    });
+  }
+
+  // ── 자재 추가 ───────────────────────────────────────────────────────────────
+  void _addMaterial() {
+    final String name = _materialNameController.text.trim();
+    final double? quantity = double.tryParse(
+      _quantityController.text.trim().replaceAll(',', ''),
+    );
+    if (name.isEmpty || quantity == null || quantity <= 0) {
+      _showSnack('자재명과 수량(숫자)을 입력해 주세요.');
+      return;
+    }
+    setState(() {
+      _materials.add(
+        MaterialUsage(name: name, quantity: quantity, unit: _unit),
+      );
+      _materialNameController.clear();
+      _quantityController.clear();
+    });
+  }
+
+  // ── 샘플 현장 사진 추가 ─────────────────────────────────────────────────────
+  Future<void> _addSamplePhoto() async {
+    // [image_picker 연결 지점 1] ---------------------------------------------
+    // 실제 카메라/갤러리 연동으로 바꾸려면
+    //   1) pubspec.yaml dependencies 에 image_picker 추가
+    //   2) import 'package:image_picker/image_picker.dart';
+    //   3) 아래 주석을 풀고 샘플 사진 추가 코드를 지우면 됩니다.
+    //
+    //   final ImagePicker picker = ImagePicker();
+    //   final XFile? file = await picker.pickImage(source: ImageSource.camera);
+    //   if (file == null) return;
+    //   setState(() {
+    //     _photos.add(SitePhoto(
+    //       id: AppScope.read(context).nextPhotoId(),
+    //       caption: '현장 사진 ${_photos.length + 1}',
+    //       paletteIndex: _photoSeed++,
+    //       path: file.path,   // SitePhoto 에 path 필드 추가
+    //     ));
+    //   });
+    // ------------------------------------------------------------------------
+    setState(() {
+      final String caption =
+          kSamplePhotoCaptions[_photoSeed % kSamplePhotoCaptions.length];
+      _photos.add(
+        SitePhoto(
+          id: AppScope.read(context).nextPhotoId(),
+          caption: caption,
+          paletteIndex: _photoSeed,
+        ),
+      );
+      _photoSeed++;
+    });
+    _showSnack('샘플 현장 사진이 추가되었습니다. (image_picker 연결 지점은 코드 주석 참고)');
+  }
+
+  // ── 일지 저장 ───────────────────────────────────────────────────────────────
+  void _saveLog(AppState state) {
+    final Project? project = resolveProject(state, _projectId);
+    if (project == null) {
+      _showSnack('진행 중인 현장이 없습니다. 관리자 모드에서 프로젝트를 먼저 만들어 주세요.');
+      return;
+    }
+
+    state.addSiteLog(
+      projectId: project.id,
+      date: _date,
+      workerCount: _workerCount,
+      workerNames: List<String>.from(_workerNames),
+      materials: List<MaterialUsage>.from(_materials),
+      photos: List<SitePhoto>.from(_photos),
+      memo: _memoController.text.trim(),
+    );
+
+    setState(() {
+      // 프로젝트와 날짜는 유지하고 내용만 비웁니다 (연속 작성 편의)
+      _workerCount = 1;
+      _workerNames.clear();
+      _workerNameController.clear();
+      _materials.clear();
+      _materialNameController.clear();
+      _quantityController.clear();
+      _photos.clear();
+      _photoSeed = 0;
+      _memoController.clear();
+      // 다음 일지를 위해 그 현장의 배정 인원을 다시 기본값으로
+      _applyAssignedWorkers(project);
+    });
+
+    _showSnack('일지가 저장되었습니다. 관리자 모드 대시보드에 바로 반영됐어요.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+    final Project? project = resolveProject(state, _projectId);
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      children: <Widget>[
+        // ── 기본 정보 (현장 + 날짜) ───────────────────────────────────────
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const SectionHeader(
+                title: '일지 기본 정보',
+                subtitle: '현장과 작업 날짜를 선택하세요',
+              ),
+              const SizedBox(height: 12),
+              ProjectDropdown(
+                projects: state.activeProjects,
+                selectedId: project?.id,
+                onChanged: (String? value) {
+                  _selectProject(
+                      value == null ? null : state.projectById(value));
+                },
+              ),
+              const SizedBox(height: 10),
+              InkWell(
+                onTap: _pickDate,
+                borderRadius: BorderRadius.circular(14),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.event_rounded,
+                        size: 18,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          formatKoreanDate(_date),
+                          style: theme.textTheme.bodyMedium
+                              ?.copyWith(fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      Icon(
+                        Icons.edit_calendar_rounded,
+                        size: 18,
+                        color: theme.colorScheme.primary,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (project != null) ...<Widget>[
+                const SizedBox(height: 10),
+                InfoLine(icon: Icons.place_outlined, text: project.address),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── 투입 인원 ─────────────────────────────────────────────────────
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SectionHeader(
+                title: '투입 인원',
+                subtitle: '회사 직원을 눌러 넣고 빼고, 필요한 인원은 직접 추가하세요',
+                trailing: StatusPill(
+                  label: '총 $_workerCount명',
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: <Widget>[
+                  _CircleStepButton(
+                    icon: Icons.remove_rounded,
+                    onPressed: (_workerCount > 1 &&
+                            _workerCount > _workerNames.length)
+                        ? () => setState(() => _workerCount--)
+                        : null,
+                  ),
+                  const SizedBox(width: 14),
+                  Text(
+                    '$_workerCount',
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  Text(
+                    '명',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '이름 등록 ${_workerNames.length}명',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  _CircleStepButton(
+                    icon: Icons.add_rounded,
+                    onPressed: () => setState(() => _workerCount++),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                '회사 직원',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final Employee employee in state.employees)
+                    _EmployeeSelectChip(
+                      employee: employee,
+                      selected: _workerNames.contains(employee.name),
+                      working: state.isWorkingToday(employee.name),
+                      onTap: () => _toggleWorker(employee.name),
+                    ),
+                ],
+              ),
+              if (project != null &&
+                  project.assignedEmployeeNames.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 4),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () =>
+                        setState(() => _applyAssignedWorkers(project)),
+                    icon: const Icon(Icons.playlist_add_check_rounded, size: 18),
+                    label: Text(
+                      '배정 인원 '
+                      '${project.assignedEmployeeNames.length}명 불러오기',
+                    ),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              Text(
+                '직접 입력',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _workerNameController,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _addWorkerName(),
+                      decoration: const InputDecoration(
+                        hintText: '목록에 없는 작업자 이름 (예: 외부 반장)',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: _addWorkerName,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size(64, 48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: const Text('추가'),
+                  ),
+                ],
+              ),
+              if (_workerNames.any((String name) =>
+                  !state.employees.any((Employee e) => e.name == name))) ...<Widget>[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final String name in _workerNames.where(
+                      (String name) =>
+                          !state.employees.any((Employee e) => e.name == name),
+                    ))
+                      InputChip(
+                        label: Text(name),
+                        onDeleted: () => _toggleWorker(name),
+                        deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                        backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                        side: BorderSide.none,
+                        labelStyle: theme.textTheme.labelMedium,
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── 자재 사용내역 ─────────────────────────────────────────────────
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SectionHeader(
+                title: '자재 사용내역',
+                subtitle: '자재명과 수량을 넣고 추가 버튼을 누르세요',
+                trailing: _materials.isEmpty
+                    ? null
+                    : StatusPill(
+                        label: '${_materials.length}건',
+                        color: theme.colorScheme.primary,
+                      ),
+              ),
+              const SizedBox(height: 14),
+              TextField(
+                controller: _materialNameController,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(
+                  hintText: '자재명 (예: 시멘트)',
+                  isDense: true,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _quantityController,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _addMaterial(),
+                      decoration: const InputDecoration(
+                        hintText: '수량 (예: 40)',
+                        isDense: true,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    height: 48,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: _unit,
+                        borderRadius: BorderRadius.circular(14),
+                        items: _units
+                            .map(
+                              (String u) => DropdownMenuItem<String>(
+                                value: u,
+                                child: Text(u, style: theme.textTheme.bodyMedium),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (String? value) {
+                          if (value == null) return;
+                          setState(() => _unit = value);
+                        },
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton.filledTonal(
+                    onPressed: _addMaterial,
+                    icon: const Icon(Icons.add_rounded),
+                    tooltip: '자재 추가',
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_materials.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 6),
+                for (int i = 0; i < _materials.length; i++) ...<Widget>[
+                  const Divider(height: 18),
+                  Row(
+                    children: <Widget>[
+                      Icon(
+                        Icons.inventory_2_outlined,
+                        size: 17,
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _materials[i].label,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () {
+                          setState(() => _materials.removeAt(i));
+                        },
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        visualDensity: VisualDensity.compact,
+                        tooltip: '삭제',
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── 현장 사진 ─────────────────────────────────────────────────────
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SectionHeader(
+                title: '현장 사진',
+                subtitle: _photos.isEmpty ? '사진을 첨부하면 관리자도 바로 볼 수 있어요' : '${_photos.length}장 첨부됨',
+                trailing: _photos.isEmpty
+                    ? null
+                    : TextButton(
+                        onPressed: () => setState(() => _photos.clear()),
+                        child: const Text('전체 삭제'),
+                      ),
+              ),
+              if (_photos.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    for (final SitePhoto photo in _photos)
+                      PhotoThumb(
+                        photo: photo,
+                        onDelete: () {
+                          setState(() => _photos.remove(photo));
+                        },
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: _addSamplePhoto,
+                  icon: const Icon(Icons.add_a_photo_outlined, size: 19),
+                  label: const Text('현장 사진 추가'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    side: BorderSide(color: theme.colorScheme.outlineVariant),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                '지금은 샘플 사진으로 동작합니다. 실제 카메라/갤러리는 image_picker 를 붙이는 위치가 코드에 주석으로 표시되어 있습니다.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 11.5,
+                  height: 1.45,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // ── 특이사항 메모 ─────────────────────────────────────────────────
+        AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const SectionHeader(
+                title: '특이사항 · 전달사항',
+                subtitle: '선택 입력',
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _memoController,
+                maxLines: 3,
+                decoration: const InputDecoration(
+                  hintText: '예: 오후 타설 예정, 자재 추가 반입 필요',
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // ── 저장 ──────────────────────────────────────────────────────────
+        FilledButton.icon(
+          onPressed: () => _saveLog(state),
+          icon: const Icon(Icons.save_rounded, size: 20),
+          label: const Text('일지 저장'),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(54),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Center(
+          child: Text(
+            '저장하면 관리자 모드 대시보드에 즉시 반영됩니다.',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontSize: 11.5,
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+
+        // ── 내가 저장한 일지 ──────────────────────────────────────────────
+        SectionHeader(
+          title: '내가 저장한 일지',
+          subtitle: '${AppState.currentEmployee}님이 작성한 최근 일지',
+          dense: true,
+        ),
+        const SizedBox(height: 10),
+        ..._buildMyLogs(context, state),
+      ],
+    );
+  }
+
+  List<Widget> _buildMyLogs(BuildContext context, AppState state) {
+    final ThemeData theme = Theme.of(context);
+    final List<SiteLog> mine = state.logs
+        .where((SiteLog l) => l.author == AppState.currentEmployee)
+        .toList()
+      ..sort((SiteLog a, SiteLog b) {
+        final int byDate = b.date.compareTo(a.date);
+        return byDate != 0 ? byDate : b.createdAt.compareTo(a.createdAt);
+      });
+
+    if (mine.isEmpty) {
+      return <Widget>[
+        const EmptyState(
+          icon: Icons.note_alt_outlined,
+          title: '아직 작성한 일지가 없습니다',
+          message: '위에서 내용을 채우고 ‘일지 저장’을 누르면 이곳에 표시됩니다.',
+        ),
+      ];
+    }
+
+    return <Widget>[
+      for (final SiteLog log in mine.take(3))
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: AppCard(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.primary.withAlpha(20),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    Icons.description_outlined,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        state.projectById(log.projectId)?.name ?? '현장',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '${formatDate(log.date)} · 인원 ${log.workerCount}명 · '
+                        '자재 ${log.materials.length}건 · 사진 ${log.photos.length}장',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+    ];
+  }
+}
+
+/// 회사 직원 선택 칩 — 누르면 투입 인원에 들어가고, 다시 누르면 빠집니다.
+/// 오늘 출근해서 근무 중인 직원은 '출근중' 점으로 구분합니다.
+class _EmployeeSelectChip extends StatelessWidget {
+  const _EmployeeSelectChip({
+    required this.employee,
+    required this.selected,
+    required this.working,
+    required this.onTap,
+  });
+
+  final Employee employee;
+  final bool selected;
+  final bool working;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return FilterChip(
+      selected: selected,
+      onSelected: (_) => onTap(),
+      showCheckmark: true,
+      checkmarkColor: theme.colorScheme.primary,
+      selectedColor: theme.colorScheme.primary.withAlpha(24),
+      backgroundColor: theme.colorScheme.surface,
+      side: BorderSide(
+        color: selected
+            ? theme.colorScheme.primary
+            : theme.colorScheme.outlineVariant,
+      ),
+      label: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            employee.name,
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+            ),
+          ),
+          if (working) ...<Widget>[
+            const SizedBox(width: 5),
+            Container(
+              width: 5,
+              height: 5,
+              decoration: const BoxDecoration(
+                color: kWorkingColor,
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 3),
+            const Text(
+              '출근중',
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                color: kWorkingColor,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// 원형 +/− 스텝 버튼
+class _CircleStepButton extends StatelessWidget {
+  const _CircleStepButton({required this.icon, required this.onPressed});
+
+  final IconData icon;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool enabled = onPressed != null;
+
+    return Material(
+      color: enabled
+          ? theme.colorScheme.primary.withAlpha(20)
+          : theme.colorScheme.surfaceContainerHighest,
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onPressed,
+        child: SizedBox(
+          width: 40,
+          height: 40,
+          child: Icon(
+            icon,
+            size: 20,
+            color: enabled
+                ? theme.colorScheme.primary
+                : theme.colorScheme.outline,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [9] 관리자 모드 ① — 대시보드
+// -----------------------------------------------------------------------------
+
+class AdminDashboardTab extends StatefulWidget {
+  const AdminDashboardTab({super.key});
+
+  @override
+  State<AdminDashboardTab> createState() => _AdminDashboardTabState();
+}
+
+class _AdminDashboardTabState extends State<AdminDashboardTab> {
+  /// null 이면 '전체'
+  String? _filterProjectId;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+
+    final List<SiteLog> filtered = state.logs
+        .where((SiteLog l) => _filterProjectId == null || l.projectId == _filterProjectId)
+        .toList()
+      ..sort((SiteLog a, SiteLog b) {
+        final int byDate = b.date.compareTo(a.date);
+        return byDate != 0 ? byDate : b.createdAt.compareTo(a.createdAt);
+      });
+
+    // 날짜별로 묶어서 '일별 피드'로 보여줍니다.
+    final Map<DateTime, List<SiteLog>> grouped = <DateTime, List<SiteLog>>{};
+    for (final SiteLog log in filtered) {
+      grouped.putIfAbsent(dayOf(log.date), () => <SiteLog>[]).add(log);
+    }
+    final List<DateTime> dayKeys = grouped.keys.toList()
+      ..sort((DateTime a, DateTime b) => b.compareTo(a));
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      children: <Widget>[
+        // ── KPI 3개 ──────────────────────────────────────────────────────
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: KpiCard(
+                icon: Icons.how_to_reg_rounded,
+                label: '오늘 출근 인원',
+                value: '${state.todayCheckInCount}',
+                unit: '명',
+                tone: const Color(0xFF2C7BE5),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: KpiCard(
+                icon: Icons.apartment_rounded,
+                label: '진행 프로젝트',
+                value: '${state.activeProjectCount}',
+                unit: '건',
+                tone: const Color(0xFF1E9E6A),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: KpiCard(
+                icon: Icons.edit_note_rounded,
+                label: '오늘 등록 일지',
+                value: '${state.todayLogCount}',
+                unit: '건',
+                tone: const Color(0xFFD98A1C),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        // ── 프로젝트 필터 칩 ─────────────────────────────────────────────
+        SectionHeader(
+          title: '현장 일지 피드',
+          subtitle: '현장별로 모아서 볼 수 있습니다',
+          dense: true,
+          trailing: Text(
+            '${filtered.length}건',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 38,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: const Text('전체'),
+                  selected: _filterProjectId == null,
+                  onSelected: (_) => setState(() => _filterProjectId = null),
+                ),
+              ),
+              for (final Project project in state.projects)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text(project.name),
+                    selected: _filterProjectId == project.id,
+                    onSelected: (_) => setState(() => _filterProjectId = project.id),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // ── 일별 피드 ────────────────────────────────────────────────────
+        if (dayKeys.isEmpty)
+          const EmptyState(
+            icon: Icons.inbox_outlined,
+            title: '등록된 일지가 없습니다',
+            message: '직원 모드의 [현장 일지] 탭에서 일지를 저장하면 이곳에 나타납니다.',
+          )
+        else
+          for (final DateTime day in dayKeys) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8, top: 4),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      friendlyDateLabel(day),
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '${grouped[day]!.length}건',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            for (final SiteLog log in grouped[day]!)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: LogFeedCard(
+                  log: log,
+                  project: state.projectById(log.projectId),
+                  onTap: () => _showLogDetail(context, state, log),
+                ),
+              ),
+            const SizedBox(height: 8),
+          ],
+
+        const SizedBox(height: 12),
+
+        // ── 오늘 직원별 출근 현황 ────────────────────────────────────────
+        SectionHeader(
+          title: '오늘 직원별 출근 현황',
+          subtitle: '${state.todayCheckInCount}명 출근 · ${state.employees.length}명 중',
+          dense: true,
+        ),
+        const SizedBox(height: 10),
+        AppCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: Column(
+            children: <Widget>[
+              for (int i = 0; i < state.employees.length; i++) ...<Widget>[
+                if (i > 0) const Divider(),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: _buildAttendanceTile(
+                    context,
+                    state,
+                    state.employees[i],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Center(
+          child: Text(
+            '현재는 앱 메모리 안의 데이터입니다. Firebase 연동 후에는 서버에서 실시간으로 내려옵니다.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.outline,
+              fontSize: 11,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 오늘 직원별 출근 한 줄 — 현장명 없이 출퇴근 상태와 시각만 보여 줍니다.
+  Widget _buildAttendanceTile(
+      BuildContext context, AppState state, Employee employee) {
+    final ThemeData theme = Theme.of(context);
+    final AttendanceRecord? record = state.todayRecordFor(employee.name);
+
+    final String detail;
+    final Widget chip;
+    if (record == null) {
+      detail = '오늘 출근 기록 없음';
+      chip = const StatusPill(label: '미출근', color: Color(0xFF8A94A6));
+    } else if (record.checkOut == null) {
+      detail = '출근 ${formatTime(record.checkIn)} · 근무 중';
+      chip = const StatusPill(
+        label: '근무중',
+        color: kWorkingColor,
+        icon: Icons.play_circle_fill_rounded,
+      );
+    } else {
+      detail = '출근 ${formatTime(record.checkIn)} · '
+          '퇴근 ${formatTime(record.checkOut!)}';
+      chip = const StatusPill(
+        label: '퇴근 완료',
+        color: kCheckedOutColor,
+        icon: Icons.check_circle_rounded,
+      );
+    }
+
+    return Row(
+      children: <Widget>[
+        CircleAvatar(
+          radius: 18,
+          backgroundColor: record == null
+              ? theme.colorScheme.surfaceContainerHighest
+              : theme.colorScheme.primaryContainer,
+          child: Text(
+            employee.name.substring(0, 1),
+            style: theme.textTheme.labelLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+              color: record == null
+                  ? theme.colorScheme.onSurfaceVariant
+                  : theme.colorScheme.onPrimaryContainer,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                '${employee.name} · ${employee.role}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                detail,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        chip,
+      ],
+    );
+  }
+
+  void _showLogDetail(BuildContext context, AppState state, SiteLog log) {
+    final Project? project = state.projectById(log.projectId);
+
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (BuildContext sheetContext) {
+        final ThemeData theme = Theme.of(sheetContext);
+        final double maxHeight = MediaQuery.sizeOf(sheetContext).height * 0.86;
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        project?.name ?? '현장',
+                        style: theme.textTheme.titleLarge?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.4,
+                        ),
+                      ),
+                    ),
+                    if (project != null) ProjectStatusPill(status: project.status),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${formatKoreanDate(log.date)} · 작성 ${log.author}',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 18),
+
+                // 요약 3칸
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _DetailMetric(
+                        label: '투입 인원',
+                        value: '${log.workerCount}명',
+                        icon: Icons.groups_rounded,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _DetailMetric(
+                        label: '자재',
+                        value: '${log.materials.length}건',
+                        icon: Icons.inventory_2_outlined,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _DetailMetric(
+                        label: '사진',
+                        value: '${log.photos.length}장',
+                        icon: Icons.photo_library_outlined,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+
+                if (log.workerNames.isNotEmpty) ...<Widget>[
+                  Text(
+                    '작업자',
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (final String name in log.workerNames)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(name, style: theme.textTheme.labelMedium),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                ],
+
+                if (log.materials.isNotEmpty) ...<Widget>[
+                  Text(
+                    '자재 사용내역',
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 6),
+                  Column(
+                    children: <Widget>[
+                      for (final MaterialUsage material in log.materials) ...<Widget>[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Row(
+                            children: <Widget>[
+                              Icon(
+                                Icons.circle,
+                                size: 6,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  material.name,
+                                  style: theme.textTheme.bodyMedium,
+                                ),
+                              ),
+                              Text(
+                                '${material.quantityText}${material.unit}',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Divider(height: 1),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                ],
+
+                if (log.photos.isNotEmpty) ...<Widget>[
+                  Text(
+                    '현장 사진',
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      for (final SitePhoto photo in log.photos)
+                        PhotoThumb(
+                          photo: photo,
+                          size: 96,
+                          onTap: () => _showPhotoViewer(sheetContext, photo),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                ],
+
+                if (log.memo.isNotEmpty) ...<Widget>[
+                  Text(
+                    '특이사항',
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Text(
+                      log.memo,
+                      style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                ],
+
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonal(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    child: const Text('닫기'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showPhotoViewer(BuildContext context, SitePhoto photo) {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        final ThemeData theme = Theme.of(dialogContext);
+        return Dialog(
+          insetPadding: const EdgeInsets.all(24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                AspectRatio(
+                  aspectRatio: 4 / 3,
+                  child: PhotoThumb(
+                    photo: photo,
+                    size: double.infinity,
+                    radius: 14,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  photo.caption,
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '샘플 사진입니다. image_picker 연결 후에는 실제 촬영 사진이 표시됩니다.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    child: const Text('닫기'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 대시보드 피드의 일지 카드
+class LogFeedCard extends StatelessWidget {
+  const LogFeedCard({
+    super.key,
+    required this.log,
+    required this.project,
+    required this.onTap,
+  });
+
+  final SiteLog log;
+  final Project? project;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return AppCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  project?.name ?? '현장',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (project != null) ProjectStatusPill(status: project!.status),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              CircleAvatar(
+                radius: 11,
+                backgroundColor: theme.colorScheme.primaryContainer,
+                child: Text(
+                  log.author.substring(0, 1),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                    color: theme.colorScheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              Text(
+                log.author,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              Expanded(
+                child: Text(
+                  '  ·  투입 ${log.workerCount}명  ·  사진 ${log.photos.length}장',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 11.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (log.materials.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final MaterialUsage material in log.materials)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      material.label,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 10.5,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          if (log.photos.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 64,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: log.photos.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (BuildContext context, int index) => PhotoThumb(
+                  photo: log.photos[index],
+                  size: 64,
+                  radius: 12,
+                ),
+              ),
+            ),
+          ],
+          if (log.memo.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              log.memo,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Text(
+                '자세히 보기',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 프로젝트 상태 배지
+class ProjectStatusPill extends StatelessWidget {
+  const ProjectStatusPill({super.key, required this.status});
+
+  final ProjectStatus status;
+
+  @override
+  Widget build(BuildContext context) {
+    return StatusPill(
+      label: status.label,
+      color: status == ProjectStatus.active
+          ? const Color(0xFF1E9E6A)
+          : const Color(0xFF7A8494),
+      icon: status == ProjectStatus.active
+          ? Icons.play_circle_fill_rounded
+          : Icons.check_circle_rounded,
+    );
+  }
+}
+
+/// 상세 바텀시트의 요약 지표
+class _DetailMetric extends StatelessWidget {
+  const _DetailMetric({
+    required this.label,
+    required this.value,
+    required this.icon,
+  });
+
+  final String label;
+  final String value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(icon, size: 16, color: theme.colorScheme.onSurfaceVariant),
+          const SizedBox(height: 8),
+          Text(
+            value,
+            style: theme.textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          Text(
+            label,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontSize: 10.5,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [10] 관리자 모드 ② — 프로젝트 관리
+// -----------------------------------------------------------------------------
+
+class AdminProjectsTab extends StatelessWidget {
+  const AdminProjectsTab({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+
+    final List<Project> active = state.projects.where((Project p) => p.isActive).toList();
+    final List<Project> completed =
+        state.projects.where((Project p) => !p.isActive).toList();
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+      children: <Widget>[
+        SectionHeader(
+          title: '프로젝트 목록',
+          subtitle: '현장 ${state.projects.length}곳 · 진행중 ${active.length}곳',
+          trailing: StatusPill(
+            label: '진행중 ${active.length}',
+            color: const Color(0xFF1E9E6A),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        if (active.isEmpty && completed.isEmpty)
+          const EmptyState(
+            icon: Icons.apartment_outlined,
+            title: '등록된 프로젝트가 없습니다',
+            message: '오른쪽 아래 [+ 프로젝트 생성] 버튼으로 첫 현장을 추가해 보세요.',
+          ),
+
+        if (active.isNotEmpty) ...<Widget>[
+          for (final Project project in active)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _ProjectCard(project: project),
+            ),
+        ],
+
+        if (completed.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 14),
+          SectionHeader(
+            title: '완료된 현장',
+            subtitle: '${completed.length}곳',
+            dense: true,
+          ),
+          const SizedBox(height: 10),
+          for (final Project project in completed)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _ProjectCard(project: project),
+            ),
+        ],
+
+        const SizedBox(height: 16),
+        Text(
+          '카드를 누르면 현장 상세를 볼 수 있고, 아래 버튼으로 진행 상태를 바꿀 수 있습니다.',
+          textAlign: TextAlign.center,
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.outline,
+            fontSize: 11,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ProjectCard extends StatelessWidget {
+  const _ProjectCard({required this.project});
+
+  final Project project;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+    final int logCount = state.logCountForProject(project.id);
+    final int assignedCount = project.assignedEmployeeNames.length;
+
+    return AppCard(
+      padding: const EdgeInsets.all(16),
+      onTap: () => _showProjectSheet(context, state),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  project.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                    color: project.isActive
+                        ? theme.colorScheme.onSurface
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ProjectStatusPill(status: project.status),
+            ],
+          ),
+          const SizedBox(height: 10),
+          InfoLine(icon: Icons.place_outlined, text: project.address),
+          const SizedBox(height: 4),
+          InfoLine(icon: Icons.business_center_outlined, text: project.client),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              _MiniTag(icon: Icons.description_outlined, label: '일지 $logCount건'),
+              const SizedBox(width: 6),
+              _MiniTag(icon: Icons.groups_outlined, label: '배정 $assignedCount명'),
+              const SizedBox(width: 6),
+              _MiniTag(
+                icon: Icons.event_outlined,
+                label: '시작 ${formatDate(project.startDate)}',
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  project.isActive ? '현장 운영 중' : '종료된 현장',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () {
+                  state.toggleProjectStatus(project.id);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        project.isActive
+                            ? '‘${project.name}’을(를) 완료 처리했습니다.'
+                            : '‘${project.name}’을(를) 진행중으로 되돌렸습니다.',
+                      ),
+                    ),
+                  );
+                },
+                icon: Icon(
+                  project.isActive
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.restart_alt_rounded,
+                  size: 17,
+                ),
+                label: Text(project.isActive ? '완료 처리' : '진행중으로'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  foregroundColor: project.isActive
+                      ? const Color(0xFF1E9E6A)
+                      : theme.colorScheme.primary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showProjectSheet(BuildContext context, AppState state) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (BuildContext sheetContext) => ProjectDetailSheet(
+        state: state,
+        projectId: project.id,
+      ),
+    );
+  }
+}
+
+/// 프로젝트 상세 시트 — 기본 정보 · 지표 · 배정 인원 관리
+///
+/// showModalBottomSheet 화면은 AppScope 바깥(오버레이)에 뜨기 때문에
+/// AppScope.of 대신 AppState 를 직접 받아 쓰고, 값이 바뀔 때마다
+/// setState 로 다시 그립니다.
+class ProjectDetailSheet extends StatefulWidget {
+  const ProjectDetailSheet({
+    super.key,
+    required this.state,
+    required this.projectId,
+  });
+
+  final AppState state;
+  final String projectId;
+
+  @override
+  State<ProjectDetailSheet> createState() => _ProjectDetailSheetState();
+}
+
+class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
+  /// [+ 인원 배정] 을 눌러 직원 목록을 펼친 상태인지
+  bool _picking = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = widget.state;
+    final Project? project = state.projectById(widget.projectId);
+
+    if (project == null) {
+      return SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+          child: Text(
+            '프로젝트 정보를 찾을 수 없습니다.',
+            style: theme.textTheme.bodyMedium,
+          ),
+        ),
+      );
+    }
+
+    final int logCount = state.logCountForProject(project.id);
+    final int recentWorkerCount = state.workersOfProject(project.id).length;
+    final List<String> assigned = project.assignedEmployeeNames;
+    final double maxHeight = MediaQuery.sizeOf(context).height * 0.86;
+
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    project.name,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.4,
+                    ),
+                  ),
+                ),
+                ProjectStatusPill(status: project.status),
+              ],
+            ),
+            const SizedBox(height: 12),
+            InfoLine(icon: Icons.place_outlined, text: project.address),
+            const SizedBox(height: 6),
+            InfoLine(icon: Icons.business_center_outlined, text: project.client),
+            const SizedBox(height: 6),
+            InfoLine(
+              icon: Icons.event_outlined,
+              text: '착공 ${formatDate(project.startDate)}',
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _DetailMetric(
+                    label: '등록 일지',
+                    value: '$logCount건',
+                    icon: Icons.description_outlined,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _DetailMetric(
+                    label: '최근 투입 인력',
+                    value: '$recentWorkerCount명',
+                    icon: Icons.groups_outlined,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 20),
+
+            // ── 배정 인원 ────────────────────────────────────────────────
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '배정 인원',
+                    style: theme.textTheme.labelLarge
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                if (assigned.isNotEmpty)
+                  Text(
+                    '${assigned.length}명',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                const SizedBox(width: 4),
+                TextButton.icon(
+                  onPressed: () => setState(() => _picking = !_picking),
+                  icon: Icon(
+                    _picking
+                        ? Icons.close_rounded
+                        : Icons.person_add_alt_1_rounded,
+                    size: 18,
+                  ),
+                  label: Text(_picking ? '닫기' : '+ 인원 배정'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              '배정한 인원은 현장 일지 작성 시 투입 인원 기본값으로 불러옵니다.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontSize: 11.5,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 10),
+            if (assigned.isEmpty)
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Text(
+                  '아직 배정된 인원이 없습니다. [+ 인원 배정]으로 회사 직원을 골라 추가해 보세요.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.4,
+                  ),
+                ),
+              )
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final String name in assigned)
+                    InputChip(
+                      label: Text(name),
+                      onDeleted: () => setState(
+                        () => state.toggleProjectMember(project.id, name),
+                      ),
+                      deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                      backgroundColor: theme.colorScheme.primary.withAlpha(18),
+                      side: BorderSide.none,
+                      labelStyle: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                ],
+              ),
+
+            if (_picking) ...<Widget>[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  children: <Widget>[
+                    for (int i = 0; i < state.employees.length; i++) ...<Widget>[
+                      if (i > 0) const Divider(height: 1),
+                      _EmployeePickRow(
+                        employee: state.employees[i],
+                        selected:
+                            assigned.contains(state.employees[i].name),
+                        working:
+                            state.isWorkingToday(state.employees[i].name),
+                        onTap: () => setState(
+                          () => state.toggleProjectMember(
+                            project.id,
+                            state.employees[i].name,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  state.toggleProjectStatus(project.id);
+                  Navigator.of(context).pop();
+                },
+                icon: Icon(
+                  project.isActive
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.restart_alt_rounded,
+                  size: 18,
+                ),
+                label: Text(project.isActive ? '이 현장 완료 처리' : '진행중으로 되돌리기'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size.fromHeight(48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 프로젝트 배정 인원 고르기 한 줄 (체크박스 + 이름/직무 + 출근중 배지)
+class _EmployeePickRow extends StatelessWidget {
+  const _EmployeePickRow({
+    required this.employee,
+    required this.selected,
+    required this.working,
+    required this.onTap,
+  });
+
+  final Employee employee;
+  final bool selected;
+  final bool working;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: <Widget>[
+            Checkbox(
+              value: selected,
+              onChanged: (_) => onTap(),
+              visualDensity: VisualDensity.compact,
+            ),
+            const SizedBox(width: 2),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    employee.name,
+                    style: theme.textTheme.bodyMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  Text(
+                    employee.role,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (working)
+              const StatusPill(
+                label: '출근중',
+                color: kWorkingColor,
+                icon: Icons.play_circle_fill_rounded,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MiniTag extends StatelessWidget {
+  const _MiniTag({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Flexible(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 12, color: theme.colorScheme.onSurfaceVariant),
+            const SizedBox(width: 4),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 10,
+
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [11] 프로젝트 생성 다이얼로그
+// -----------------------------------------------------------------------------
+
+/// 다이얼로그가 돌려주는 입력값
+class _ProjectDraft {
+  const _ProjectDraft({
+    required this.name,
+    required this.address,
+    required this.client,
+  });
+
+  final String name;
+  final String address;
+  final String client;
+}
+
+class CreateProjectDialog extends StatefulWidget {
+  const CreateProjectDialog({super.key});
+
+  @override
+  State<CreateProjectDialog> createState() => _CreateProjectDialogState();
+}
+
+class _CreateProjectDialogState extends State<CreateProjectDialog> {
+  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _addressController = TextEditingController();
+  final TextEditingController _clientController = TextEditingController();
+
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _addressController.dispose();
+    _clientController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final String name = _nameController.text.trim();
+    if (name.isEmpty) {
+      setState(() => _errorText = '현장명은 필수입니다.');
+      return;
+    }
+    Navigator.of(context).pop(
+      _ProjectDraft(
+        name: name,
+        address: _addressController.text.trim(),
+        client: _clientController.text.trim(),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: const Text('새 프로젝트'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              '현장 정보를 입력하면 프로젝트 목록에 바로 추가됩니다.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _nameController,
+              autofocus: true,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(
+                labelText: '현장명 *',
+                hintText: '예: 하남 A-3 물류센터',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _addressController,
+              textInputAction: TextInputAction.next,
+              decoration: const InputDecoration(
+                labelText: '주소',
+                hintText: '예: 경기 하남시 망월동 1123',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: _clientController,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              decoration: const InputDecoration(
+                labelText: '발주처',
+                hintText: '예: 대한건설(주)',
+              ),
+            ),
+            if (_errorText != null) ...<Widget>[
+              const SizedBox(height: 10),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          child: const Text('생성'),
+        ),
+      ],
+    );
+  }
+}

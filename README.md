@@ -1,0 +1,77 @@
+# 스마트 사이트 — 현장 · 인력 관리 앱 (UI 프로토타입)
+
+> ### 🌐 웹에서 바로 열어보기: <https://zzkissme.github.io/smart-site-app/>
+>
+> 설치 없이 브라우저에서 실제로 눌러볼 수 있습니다. 상단의 `직원 모드 / 관리자 모드` 를
+> 오가며 출근 체크, 현장 일지 작성, 프로젝트 인원 배정을 그대로 테스트해 보세요.
+> 데이터는 앱 메모리(더미데이터)에만 있으므로 **새로고침하면 처음 상태로 돌아갑니다.**
+
+Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI입니다. Firebase 연동 전 단계라
+데이터는 앱 메모리(`AppState`) 안에 있고, 앱을 끄면 더미데이터로 돌아갑니다.
+
+## 웹 데모 배포 방식
+
+- `main` 브랜치에 push 하면 GitHub Actions(`.github/workflows/deploy.yml`)가 자동으로
+  Flutter stable 을 설치하고 `flutter build web --release --base-href "/smart-site-app/"` 로
+  빌드한 뒤 GitHub Pages 로 배포합니다.
+- 저장소의 **Settings → Pages → Build and deployment → Source: GitHub Actions** 로 설정되어 있습니다.
+- 빌드 로그: <https://github.com/zzkissme/smart-site-app/actions>
+- 배포된 사이트는 공개(public) 주소이므로 더미데이터 외에 개인정보나 비밀값을 넣지 마세요.
+
+## 로컬 실행 방법
+
+이 저장소에는 `lib/main.dart` 와 `pubspec.yaml` 만 들어 있고, 플랫폼 폴더(`web/`, `ios/`,
+`android/`)는 빌드할 때 `flutter create` 로 생성됩니다. 내 PC에서 직접 실행하려면:
+
+```bash
+flutter create --platforms=web,ios,android --project-name smart_site_app .
+git checkout -- lib/main.dart pubspec.yaml   # flutter create 가 덮어쓴 파일 복원
+flutter pub get
+flutter run -d chrome      # 또는 -d ios / -d android
+```
+
+> `flutter create` 는 `lib/main.dart` 와 `pubspec.yaml` 을 기본 카운터 앱으로 덮어쓸 수
+> 있습니다. 위처럼 `git checkout` 으로 되돌리거나, 실행 전에 두 파일을 다른 곳에 복사해 두세요.
+
+- 추가 패키지 설치가 필요 없습니다. `material.dart` 만 사용합니다.
+- 저장은 `Ctrl+S`(VS Code) 또는 `r` 키(터미널)로 핫 리로드하면 됩니다.
+
+## 화면 구성
+
+| 모드 | 탭 | 내용 |
+| --- | --- | --- |
+| 직원 | 출근 체크 | 오늘 날짜·직원명·출퇴근 상태 배지, 출근/퇴근 시각, `출근하기`·`퇴근하기` 버튼(현장 선택 없음), 오늘의 타임라인, 월간 출근 달력 + 선택 날짜 상세(출근·퇴근 시각, 총 근무시간, 근무중/퇴근 완료 배지) |
+| 직원 | 현장 일지 | 현장·날짜 선택, 투입 인원(회사 직원 선택 칩 — 오늘 출근한 직원은 `출근중` 표시, 목록에 없는 작업자는 직접 입력, +/− 인원 수), 자재 사용내역 추가/삭제, 샘플 현장 사진 추가/삭제, 메모, 일지 저장 |
+| 관리자 | 대시보드 | KPI 3개(오늘 출근 인원·진행 프로젝트·오늘 일지), 현장 필터 칩, 날짜별 일지 피드(탭하면 상세), 오늘 직원별 출근 현황(출근·퇴근 시각과 상태만 표시) |
+| 관리자 | 프로젝트 | 현장 목록(주소·상태 배지·일지/배정 인원), 카드를 누르면 상세 시트에서 **배정 인원 추가·해제**, 완료 처리/되돌리기, 우하단 [+ 프로젝트 생성] |
+
+## 출근과 인원 배정 흐름
+
+- **출근에는 현장을 고르지 않습니다.** 직원은 날짜·이름·출퇴근 상태와 버튼만 보고 출근/퇴근을 기록합니다.
+  (`AttendanceRecord` 에는 `projectId` 가 없고, 출근 시각(`checkIn`)·퇴근 시각(`checkOut`)만 남깁니다.)
+- **현장별 인원은 프로젝트에서 배정합니다.** 관리자 모드 → 프로젝트 → 카드를 누르면 상세 시트가 열리고,
+  `+ 인원 배정` 으로 회사 직원 목록에서 골라 넣거나, 배정된 이름 칩의 `×` 로 뺍니다.
+  배정값은 `Project.assignedEmployeeNames` 에 들어가고 `AppState.toggleProjectMember` 로 바꿉니다.
+- **배정 인원은 일지에 자동으로 채워집니다.** 직원 모드 → 현장 일지에서 배정된 현장을 고르면 그 현장의 배정 인원이
+  투입 인원 기본값으로 들어오고, `배정 인원 N명 불러오기` 버튼으로 언제든 다시 불러올 수 있습니다.
+  회사 직원이 아닌 외부 인력은 기존처럼 이름을 직접 입력해 추가합니다.
+
+상단의 `직원 모드 / 관리자 모드` SegmentedButton 으로 한 화면에서 양쪽을 바로 테스트할 수 있습니다.
+직원 모드에서 저장한 일지는 관리자 대시보드에 즉시 나타납니다.
+
+## 다음 단계에서 이어 붙일 지점
+
+1. **Firebase** — `AppState` 의 `checkIn`, `checkOut`, `addSiteLog`, `addProject`, `toggleProjectStatus`,
+   `toggleProjectMember` 안을 Firestore 쓰기/스트림으로 바꾸면 화면 코드는 그대로 둘 수 있습니다.
+2. **image_picker** — `lib/main.dart` 에 `[image_picker 연결 지점 1]`(사진 추가), `[image_picker 연결 지점 2]`
+   (썸네일 표시) 주석이 있습니다. `SitePhoto` 에 `path` 필드를 추가하고 `PhotoThumb` 의 그라데이션을
+   `Image.file(File(path))` 로 바꾸면 됩니다.
+3. **한국어 달력** — `showDatePicker` 는 기본이 영어입니다. `pubspec.yaml` 에 `flutter_localizations`
+   를 넣고 `MaterialApp` 에 `localizationsDelegates` / `supportedLocales: [Locale('ko')]` 를 지정하세요.
+4. **로그인 · 권한** — 지금은 `AppState.currentEmployee` 가 '김민수'로 고정되어 있습니다.
+
+## 참고
+
+- Flutter 3.50 기준 `dart analyze` 오류 0건 / 경고 0건입니다.
+- Flutter 3.47 이후 `package:flutter/material.dart` 가 `package:material_ui/material_ui.dart` 로
+  대체 예정이라 info 수준 안내가 뜹니다. 기능은 그대로 동작하며, 나중에 옮기면 됩니다.
