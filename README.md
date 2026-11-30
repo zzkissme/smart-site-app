@@ -19,6 +19,8 @@ Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI입니�
   **Settings → Pages → Source** 를 `GitHub Actions` 로 바꾸면 `main` push 마다 다시 빌드됩니다.
   (지금은 연결된 GitHub 앱에 워크플로우 파일 쓰기 권한이 없어 Actions 대신 빌드 결과를 직접 올렸습니다.)
 - 배포된 사이트는 공개(public) 주소이므로 더미데이터 외에 개인정보나 비밀값을 넣지 마세요.
+- 내용을 바꿔 다시 배포하려면: `flutter build web --release --base-href "/smart-site-app/"` 로 빌드하고
+  `build/web` 내용을 `gh-pages` 브랜치 루트에 올리면 1~2분 안에 사이트에 반영됩니다.
 
 ## 로컬 실행 방법
 
