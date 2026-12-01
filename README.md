@@ -102,6 +102,10 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 
 ## 참고
 
-- Flutter 3.50 기준 `dart analyze` 오류 0건 / 경고 0건입니다.
+- Flutter 3.50 기준 `dart analyze` 오류 0건입니다. (`analysis_options.yaml` 의 flutter_lints include 경고와
+  `material_ui` 안내(info) 2건은 이전부터 있던 것입니다)
+- 위젯 테스트: `flutter test` — 관리자 [직원 출근] 탭이 좁은 휴대폰 폭(360dp)·넓은 화면에서
+  오버플로 없이 그려지고, 직원 카드를 누르면 출근 날짜 시트가 열리는지 확인합니다.
+  (`test/admin_attendance_layout_test.dart`)
 - Flutter 3.47 이후 `package:flutter/material.dart` 가 `package:material_ui/material_ui.dart` 로
   대체 예정이라 info 수준 안내가 뜹니다. 기능은 그대로 동작하며, 나중에 옮기면 됩니다.
