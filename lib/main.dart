@@ -332,6 +332,35 @@ class SiteLog {
   final DateTime createdAt;
 }
 
+/// 일자별 투입 인원 한 줄 — 프로젝트 상세 시트에서 날짜별 인원을 보여 줍니다.
+///
+/// 현장 일지(작성자 · 투입 인원)를 날짜별로 모으고, 아직 일지가 없는 오늘은
+/// 프로젝트 배정 인원으로 한 줄을 만듭니다.
+class DailyWorkforce {
+  const DailyWorkforce({
+    required this.day,
+    required this.names,
+    required this.logCount,
+    required this.reportedWorkerCount,
+    required this.hasLog,
+  });
+
+  /// 그 날짜 (연·월·일)
+  final DateTime day;
+
+  /// 그 날 투입된 사람 이름 — 배정 인원(오늘) → 일지 작성자 → 일지 투입 인원 순, 중복 제거
+  final List<String> names;
+
+  /// 그 날 등록된 일지 수
+  final int logCount;
+
+  /// 일지에 적힌 총 투입 인원 (일지가 여러 건이면 가장 큰 값)
+  final int reportedWorkerCount;
+
+  /// 그 날 일지가 있는지 (없으면 배정 인원만 있는 오늘 줄)
+  final bool hasLog;
+}
+
 /// 직원 정보
 class Employee {
   const Employee({required this.name, required this.role});
@@ -425,6 +454,64 @@ class AppState extends ChangeNotifier {
     return names;
   }
 
+  /// 프로젝트의 일자별 투입 인원 — 현장 일지를 날짜별로 묶어 만듭니다.
+  ///
+  /// - 일지의 작성자와 투입 인원(workerNames)을 그 날짜의 인원으로 봅니다.
+  /// - 아직 일지가 없는 오늘은 프로젝트 배정 인원으로 한 줄을 만듭니다.
+  ///   (인원을 배정하면 상세 시트의 일자별 인원에도 바로 보입니다)
+  /// - 최근 날짜가 먼저 오도록 정렬합니다.
+  List<DailyWorkforce> dailyWorkforceForProject(String projectId) {
+    final DateTime today = dayOf(DateTime.now());
+    final Project? project = projectById(projectId);
+    final List<String> assigned =
+        project?.assignedEmployeeNames ?? const <String>[];
+
+    final Map<DateTime, List<SiteLog>> byDay = <DateTime, List<SiteLog>>{};
+    for (final SiteLog l in logs) {
+      if (l.projectId != projectId) continue;
+      byDay.putIfAbsent(dayOf(l.date), () => <SiteLog>[]).add(l);
+    }
+
+    final Set<DateTime> days = <DateTime>{...byDay.keys};
+    if (project != null && project.isActive && assigned.isNotEmpty) {
+      days.add(today);
+    }
+
+    final List<DateTime> sorted = days.toList()
+      ..sort((DateTime a, DateTime b) => b.compareTo(a));
+
+    return <DailyWorkforce>[
+      for (final DateTime day in sorted)
+        _workforceOfDay(day, byDay[day] ?? const <SiteLog>[], assigned),
+    ];
+  }
+
+  /// 하루치 투입 인원 — 배정 인원(오늘) · 일지 작성자 · 일지 인원을 합칩니다.
+  DailyWorkforce _workforceOfDay(
+    DateTime day,
+    List<SiteLog> dayLogs,
+    List<String> assigned,
+  ) {
+    final bool isToday = isSameDay(day, dayOf(DateTime.now()));
+    final Set<String> names = <String>{};
+    if (isToday) names.addAll(assigned);
+
+    int reported = 0;
+    for (final SiteLog l in dayLogs) {
+      names.add(l.author);
+      names.addAll(l.workerNames);
+      if (l.workerCount > reported) reported = l.workerCount;
+    }
+
+    return DailyWorkforce(
+      day: day,
+      names: names.toList(),
+      logCount: dayLogs.length,
+      reportedWorkerCount: reported,
+      hasLog: dayLogs.isNotEmpty,
+    );
+  }
+
   /// 대시보드 KPI — 오늘 출근 인원 (사람 기준, 중복 제거)
   int get todayCheckInCount {
     final DateTime now = DateTime.now();
@@ -464,6 +551,19 @@ class AppState extends ChangeNotifier {
             : target.add(kDefaultCheckInOffset),
       ),
     );
+    notifyListeners();
+    return true;
+  }
+
+  /// 출근 취소 — 그 날짜의 출근 기록을 지워 '미출근'으로 되돌립니다.
+  /// 달력 점 · 이 달 근무일 · 오늘 출근 인원 KPI 가 함께 바뀝니다.
+  /// 지울 기록이 없으면 아무것도 하지 않고 false 를 돌려줍니다.
+  bool cancelCheckIn({String employee = currentEmployee, DateTime? day}) {
+    final DateTime target = dayOf(day ?? DateTime.now());
+    final int before = attendance.length;
+    attendance.removeWhere((AttendanceRecord r) =>
+        r.employeeName == employee && isSameDay(r.checkIn, target));
+    if (attendance.length == before) return false;
     notifyListeners();
     return true;
   }
@@ -1553,6 +1653,23 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
                   ),
                 ),
               ),
+              // 오늘 출근을 실수로 눌렀을 때 상단에서 바로 되돌릴 수 있게 합니다.
+              if (todayRecord != null) ...<Widget>[
+                const SizedBox(height: 4),
+                TextButton.icon(
+                  onPressed: () => _cancelDay(state, today),
+                  icon: const Icon(Icons.undo_rounded, size: 16),
+                  label: const Text('출근 취소'),
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size.fromHeight(40),
+                    foregroundColor: Colors.white70,
+                    textStyle: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -1634,6 +1751,8 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
           day: _selectedDay,
           record: selectedRecord,
           onCheckIn: isSelectedFuture ? null : () => _registerDay(state),
+          onCancelCheckIn:
+              selectedRecord == null ? null : () => _cancelDay(state, _selectedDay),
         ),
       ],
     );
@@ -1648,6 +1767,56 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
       return;
     }
     _showSnack('$label 출근이 등록되었습니다.');
+  }
+
+  /// 출근 완료된 날짜를 '미출근'으로 되돌립니다.
+  /// 달력 점 · 이 달 근무일 · 오늘 출근 인원 KPI 가 즉시 다시 그려집니다.
+  Future<void> _cancelDay(AppState state, DateTime day) async {
+    final DateTime target = dayOf(day);
+    final String label = formatKoreanDate(target);
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        final ThemeData theme = Theme.of(dialogContext);
+        return AlertDialog(
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: const Text('출근을 취소할까요?'),
+          content: Text(
+            '$label 출근 기록이 미출근으로 바뀝니다.\n'
+            '달력·이 달 근무일·오늘 출근 인원에 바로 반영됩니다.',
+            style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('그대로 두기'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: theme.colorScheme.error,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: const Text('출근 취소'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+
+    final bool removed = state.cancelCheckIn(day: target);
+    if (!mounted) return;
+    _showSnack(
+      removed
+          ? '$label 출근을 취소했습니다. 미출근으로 바뀌었습니다.'
+          : '취소할 출근 기록이 없습니다.',
+    );
   }
 
   /// 히어로 카드 문구 — 현장 이름 없이 오늘의 출근 상태만 말합니다.
@@ -1969,6 +2138,7 @@ class AttendanceDayDetail extends StatelessWidget {
     required this.day,
     this.record,
     this.onCheckIn,
+    this.onCancelCheckIn,
   });
 
   final DateTime day;
@@ -1976,6 +2146,9 @@ class AttendanceDayDetail extends StatelessWidget {
 
   /// 선택한 날짜로 출근을 등록합니다. (미래 날짜면 null)
   final VoidCallback? onCheckIn;
+
+  /// 출근 완료된 날짜를 미출근으로 되돌립니다. (기록이 있으면 제공)
+  final VoidCallback? onCancelCheckIn;
 
   @override
   Widget build(BuildContext context) {
@@ -2112,6 +2285,20 @@ class AttendanceDayDetail extends StatelessWidget {
           const InfoLine(
             icon: Icons.fact_check_outlined,
             text: '출근이 등록된 날입니다. 달력과 관리자 대시보드에 반영되어 있습니다.',
+          ),
+          const SizedBox(height: 14),
+          OutlinedButton.icon(
+            onPressed: onCancelCheckIn,
+            icon: const Icon(Icons.undo_rounded, size: 18),
+            label: const Text('출근 취소 (미출근으로 변경)'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size.fromHeight(48),
+              foregroundColor: theme.colorScheme.error,
+              side: BorderSide(color: theme.colorScheme.error.withAlpha(90)),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+            ),
           ),
         ],
       ),
@@ -4235,6 +4422,12 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
             ),
             const SizedBox(height: 20),
 
+            // ── 일자별 투입 인원 ─────────────────────────────────────────
+            _DailyWorkforceSection(
+              days: state.dailyWorkforceForProject(project.id),
+            ),
+            const SizedBox(height: 20),
+
             // ── 배정 인원 ────────────────────────────────────────────────
             Row(
               children: <Widget>[
@@ -4374,6 +4567,197 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// 프로젝트 상세 시트 — 일자별 투입 인원 목록
+///
+/// 현장 일지를 날짜별로 묶어 최근 날짜부터 보여 줍니다.
+/// 일지가 아직 없는 오늘은 프로젝트 배정 인원으로 한 줄을 채우고,
+/// 새 일지가 저장되거나 배정 인원이 바뀌면 다시 그릴 때 바로 반영됩니다.
+class _DailyWorkforceSection extends StatelessWidget {
+  const _DailyWorkforceSection({required this.days});
+
+  final List<DailyWorkforce> days;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                '일자별 투입 인원',
+                style: theme.textTheme.labelLarge
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (days.isNotEmpty)
+              Text(
+                '${days.length}일 · 최신순',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          '현장 일지에 남은 날짜별 인원입니다. 일지가 새로 등록되면 여기에도 바로 반영됩니다.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+            fontSize: 11.5,
+            height: 1.4,
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (days.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Text(
+              '아직 등록된 일지가 없습니다. 현장 일지를 저장하면 날짜별 투입 인원이 여기에 표시됩니다.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+          )
+        else
+          for (int i = 0; i < days.length; i++)
+            Padding(
+              padding: EdgeInsets.only(bottom: i == days.length - 1 ? 0 : 8),
+              child: _DailyWorkforceRow(item: days[i]),
+            ),
+      ],
+    );
+  }
+}
+
+/// 일자별 투입 인원 한 줄 — 날짜 · 일지/인원 요약 · 이름 목록
+class _DailyWorkforceRow extends StatelessWidget {
+  const _DailyWorkforceRow({required this.item});
+
+  final DailyWorkforce item;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final bool isToday = isSameDay(item.day, dayOf(DateTime.now()));
+    final bool moreReported = item.reportedWorkerCount > item.names.length;
+
+    final String summary = !item.hasLog
+        ? '배정 인원 ${item.names.length}명 · 아직 일지 없음'
+        : '일지 ${item.logCount}건 · ${item.names.length}명 투입'
+            '${moreReported ? ' (일지상 ${item.reportedWorkerCount}명)' : ''}';
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                item.hasLog
+                    ? Icons.event_note_rounded
+                    : Icons.event_available_rounded,
+                size: 15,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  formatKoreanDate(item.day),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+              ),
+              if (isToday) ...<Widget>[
+                const SizedBox(width: 6),
+                const StatusPill(
+                  label: '오늘',
+                  color: kReflectedColor,
+                  icon: Icons.today_rounded,
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            summary,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontSize: 11,
+            ),
+          ),
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final String name in item.names) _WorkerNameChip(name: name),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 일자별 인원 목록의 이름 칩
+class _WorkerNameChip extends StatelessWidget {
+  const _WorkerNameChip({required this.name});
+
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            Icons.person_rounded,
+            size: 11,
+            color: theme.colorScheme.primary,
+          ),
+          const SizedBox(width: 3),
+          Text(
+            name,
+            style: theme.textTheme.labelSmall?.copyWith(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: theme.colorScheme.onSurface,
+            ),
+          ),
+        ],
       ),
     );
   }
