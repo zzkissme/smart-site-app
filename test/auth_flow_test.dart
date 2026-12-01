@@ -1,4 +1,7 @@
-// 사업자·직원 업체코드 가입 흐름 테스트
+// 로그인 · 업체코드 가입 흐름 테스트 (Firebase 없이 인메모리 모드로 실행)
+//
+// 이 테스트는 Firebase 를 초기화하지 않고 `SmartSiteApp()` 만 띄웁니다.
+// (웹 실행에서는 main() 이 Firebase 를 초기화해 같은 화면이 실제 Firestore 로 동작합니다)
 //
 // 사업자 가입 → 업체 코드 발급 → 로그아웃 → 그 코드로 직원 가입
 // → 관리자 화면 [직원 출근] 에 방금 가입한 직원이 보이는지까지 확인합니다.
@@ -39,9 +42,10 @@ void main() {
     await tester.pumpWidget(const SmartSiteApp());
     await tester.pumpAndSettle();
 
-    // ── 1) 시작 화면 ─────────────────────────────────────────────────────
+    // ── 1) 시작 화면 — 이메일 · 비밀번호 로그인 + 데모 체험 ─────────────
     expect(find.text('스마트 사이트'), findsOneWidget);
-    expect(find.text('아이디로 로그인'), findsOneWidget);
+    expect(find.text('이메일로 로그인'), findsOneWidget);
+    expect(find.byKey(const Key('auth-login-password')), findsOneWidget);
     expect(find.byKey(const Key('demo-employee')), findsOneWidget);
     expect(find.byKey(const Key('demo-owner')), findsOneWidget);
 
@@ -51,6 +55,8 @@ void main() {
     await tester.enterText(find.byKey(const Key('auth-owner-name')), '김대표');
     await tester.enterText(
         find.byKey(const Key('auth-owner-login-id')), 'hb@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-password')), 'hanbit1234');
     await _tap(tester, find.byKey(const Key('auth-owner-submit')));
 
     // ── 3) 업체 코드 발급 화면 ───────────────────────────────────────────
@@ -67,7 +73,7 @@ void main() {
 
     // ── 5) 로그아웃 ─────────────────────────────────────────────────────
     await _openProfileAndSignOut(tester);
-    expect(find.text('아이디로 로그인'), findsOneWidget);
+    expect(find.text('이메일로 로그인'), findsOneWidget);
 
     // ── 6) 직원 가입 (발급받은 업체 코드 입력) ───────────────────────────
     await _tap(tester, find.text('회원가입'));
@@ -81,6 +87,8 @@ void main() {
         find.byKey(const Key('auth-join-job-title')), '안전관리');
     await tester.enterText(
         find.byKey(const Key('auth-join-login-id')), 'park@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-join-password')), 'park1234');
     await _tap(tester, find.byKey(const Key('auth-join-submit')));
 
     // 직원 계정으로는 직원 화면이 열립니다.
@@ -91,12 +99,63 @@ void main() {
     await _openProfileAndSignOut(tester);
     await tester.enterText(
         find.byKey(const Key('auth-login-id')), 'hb@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-login-password')), 'hanbit1234');
     await _tap(tester, find.byKey(const Key('auth-signin-submit')));
     expect(find.text('사업자 계정 · 관리자 화면'), findsOneWidget);
 
     await _tap(tester, find.text('직원 출근'));
     expect(find.text('직원별 출근일수'), findsOneWidget);
     expect(find.text('박신입'), findsOneWidget);
+  });
+
+  testWidgets('비밀번호가 6자 미만이면 가입되지 않는다', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 1000);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    await _tap(tester, find.text('회원가입'));
+    await tester.enterText(find.byKey(const Key('auth-company-name')), '짧은비번');
+    await tester.enterText(find.byKey(const Key('auth-owner-name')), '이대표');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-login-id')), 'short@example.com');
+    await tester.enterText(find.byKey(const Key('auth-owner-password')), '123');
+    await _tap(tester, find.byKey(const Key('auth-owner-submit')));
+
+    expect(find.text('비밀번호는 6자 이상 입력해 주세요.'), findsOneWidget);
+    expect(find.text('가입이 완료되었습니다'), findsNothing);
+  });
+
+  testWidgets('비밀번호가 틀리면 로그인되지 않는다', (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 1000);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    await _tap(tester, find.text('회원가입'));
+    await tester.enterText(find.byKey(const Key('auth-company-name')), '비번확인');
+    await tester.enterText(find.byKey(const Key('auth-owner-name')), '박대표');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-login-id')), 'pw@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-password')), 'correct123');
+    await _tap(tester, find.byKey(const Key('auth-owner-submit')));
+    await _tap(tester, find.byKey(const Key('auth-start-admin')));
+    await _openProfileAndSignOut(tester);
+
+    await tester.enterText(
+        find.byKey(const Key('auth-login-id')), 'pw@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-login-password')), 'wrong123');
+    await _tap(tester, find.byKey(const Key('auth-signin-submit')));
+
+    expect(find.text('이메일 또는 비밀번호가 올바르지 않습니다.'), findsOneWidget);
+    expect(find.text('사업자 계정 · 관리자 화면'), findsNothing);
   });
 
   testWidgets('직원 데모로 둘러보면 관리자 전환 메뉴 없이 직원 화면만 뜬다',
@@ -162,10 +221,13 @@ void main() {
     await tester.enterText(find.byKey(const Key('auth-join-name')), '테스트');
     await tester.enterText(
         find.byKey(const Key('auth-join-login-id')), 'test@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-join-password')), 'test1234');
     await _tap(tester, find.byKey(const Key('auth-join-submit')));
 
-    expect(find.text('업체 코드를 찾을 수 없습니다. 사업자에게 코드를 확인해 주세요.'), findsOneWidget);
+    expect(find.text('업체 코드를 찾을 수 없습니다. 사업자에게 코드를 확인해 주세요.'),
+        findsOneWidget);
     // 여전히 가입 화면에 머문다
-    expect(find.text('아이디로 로그인'), findsNothing);
+    expect(find.text('이메일로 로그인'), findsNothing);
   });
 }

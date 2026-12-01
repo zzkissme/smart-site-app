@@ -5,10 +5,12 @@
 > 설치 없이 브라우저에서 실제로 눌러볼 수 있습니다. 첫 화면에서 **데모 업체(TEST-0000)로 바로 둘러보기**
 > (김민수 직원 / 김대표 관리자)를 누르거나, **사업자로 가입해 업체 코드를 발급**받고 그 코드로
 > **직원 가입**까지 해 볼 수 있습니다. 출근 체크, 현장 일지 작성, 프로젝트 인원 배정도 그대로 테스트해 보세요.
-> 데이터는 앱 메모리(더미데이터)에만 있으므로 **새로고침하면 처음 상태로 돌아갑니다.**
+> 실제 계정으로 가입한 자료는 **Firebase(Firestore)에 저장되므로 새로고침해도 그대로 남습니다.**
+> (데모 체험 `김민수 · 직원` / `김대표 · 관리자` 는 예전처럼 메모리 더미데이터로만 동작합니다)
 
-Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI입니다. Firebase 연동 전 단계라
-데이터는 앱 메모리(`AppState`) 안에 있고, 앱을 끄면 더미데이터로 돌아갑니다.
+Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI에 **Firebase Auth(이메일 · 비밀번호 로그인)와
+Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코드는 `lib/cloud_backend.dart`,
+프로젝트 설정은 `lib/firebase_options.dart` 에 있습니다.
 
 ## 웹 데모 배포 방식
 
@@ -51,10 +53,10 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 
 | 구분 | 입력 | 결과 |
 | --- | --- | --- |
-| **사업자(관리자) 가입** | 회사명 · 대표자 이름 · 아이디 | 새 업체 + 고유 업체 코드(`SITE-XXXX`) 발급 → 코드 발급 카드(복사 버튼) → `관리자 화면 시작하기` |
-| **직원 가입** | 업체 코드(입력하면 업체명 실시간 확인) · 이름 · 직책(선택) · 아이디 | 그 업체 소속 직원으로 등록 → 직원 화면 진입. 관리자 모드 `직원 출근` 과 프로젝트 인원 배정에 바로 반영 |
-| **로그인** | 아이디 | 가입한 계정으로 로그인. 데모 계정은 `demo`(관리자) / `minsu`(직원) |
-| **데모 체험** | 버튼 한 번 | 업체 코드 `TEST-0000` 테스트기업 — 김민수(직원) 또는 김대표(관리자) |
+| **로그인** | 이메일 · 비밀번호(6자 이상) | 가입한 계정으로 로그인. 새로고침해도 로그인 유지 |
+| **사업자(관리자) 가입** | 회사명 · 대표자 이름 · 이메일 · 비밀번호 | Firebase Auth 계정 → 고유 업체 코드(`SITE-XXXX`) 발급 → 코드 발급 카드(복사 버튼) → `관리자 화면 시작하기` |
+| **직원 가입** | 업체 코드(입력하면 업체명 실시간 확인) · 이름 · 직책(선택) · 이메일 · 비밀번호 | 그 업체 소속 직원으로 등록(`users/{uid}`, `role: employee`) → 직원 화면 진입. 관리자 모드 `직원 출근` 과 프로젝트 인원 배정에 바로 반영 |
+| **데모 체험** | 버튼 한 번 | 업체 코드 `TEST-0000` 테스트기업 — 김민수(직원) 또는 김대표(관리자) · Firebase 에 아무것도 쓰지 않는 메모리 데모 |
 
 - 관리자 대시보드 맨 위에 **우리 업체명 + 업체 코드(복사 버튼)** 카드가 있고, 우측 상단
   프로필 아바타를 누르면 내 정보 · 업체 코드 · **`로그아웃 / 다른 계정으로 전환`** 이 나옵니다.
@@ -63,7 +65,9 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
   실제 가입 계정은 물론 **데모 직원 계정(`김민수 · 직원`)에서도** 전환 탭이 나오지 않고 직원 화면만 열리며,
   전환 자리에 `사업자 계정 · 관리자 화면` / `직원 계정 · 직원 화면` 안내 바가 나옵니다.
   (권한은 계정 역할로만 갈립니다 — `allowModeSwitch` 는 `isDemo && role.isOwner` 일 때만 true)
-- 로그인 정보도 인메모리라 새로고침하면 데모 업체 · 데모 계정만 남습니다. (Firebase Auth 연결 전 단계)
+- 로그인 세션은 Firebase Auth 에 남습니다. 새로고침(F5)해도 로그인 · 업체 코드 · 데이터가 유지되고,
+  `FirebaseAuth.instance.currentUser` 가 있으면 `users/{uid}` 와 그 업체 자료를 다시 읽어 시작합니다.
+- 로그아웃하면 Firestore 실시간 구독을 끊고 `FirebaseAuth.instance.signOut()` 합니다.
 
 ## 화면 구성
 
@@ -112,10 +116,63 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 바로 테스트할 수 있습니다. (데모 직원 `김민수` 계정에는 이 전환 탭이 없습니다)
 직원 모드에서 저장한 일지는 관리자 대시보드에 즉시 나타납니다.
 
+## Firebase 연동 (2026-12-01)
+
+| 항목 | 내용 |
+| --- | --- |
+| 프로젝트 | `smart-site-app-5aae6` (웹 앱) — `lib/firebase_options.dart` |
+| 패키지 | `firebase_core` · `firebase_auth` · `cloud_firestore` |
+| 로그인 | 이메일 · 비밀번호(6자 이상). 한국어 오류 문구(이메일 중복, 비밀번호 6자 미만, 로그인 실패, 없는 업체 코드 등) |
+| 실시간 | 업체 자료 4개를 `snapshots()` 로 구독 — 새로고침 · 다른 탭 변경도 바로 반영 |
+
+### Firestore 구조
+
+```
+companies/{companyId}                    { name, code, ownerName, ownerUid, createdAt }
+users/{uid}                              { uid, email, name, role: 'owner'|'employee', companyId, jobTitle, createdAt }
+companies/{companyId}/projects/{id}      { name, address, client, startDate, status, assignedEmployeeNames }
+companies/{companyId}/attendance/{id}    { employeeName, checkIn }
+companies/{companyId}/daily_logs/{id}    { projectId, date, author, workerCount, workerNames, materials, photos, memo, createdAt }
+```
+
+- 직원 목록: `users` 컬렉션에서 `where('companyId', isEqualTo: companyId)` 구독
+- 직원 가입: `companies` 컬렉션에서 `where('code', isEqualTo: ...)` 로 업체 확인 후 가입
+- 데모 체험은 이 컬렉션들을 전혀 건드리지 않습니다(메모리 시드만 사용).
+
+### 보안 규칙 (중요)
+
+지금 이 Firebase 프로젝트의 Firestore 규칙은 **테스트 모드(모든 읽기 · 쓰기 허용)** 로 되어 있습니다.
+그래서 웹에서 로그인 없이도 접근이 됩니다. 운영 전에는 아래처럼 로그인 사용자에게만 열고,
+업체(companyId) 단위로 나누는 규칙으로 바꾸는 것을 권합니다. (Firebase 콘솔 → Firestore → 규칙)
+
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function me() { return request.auth != null; }
+    match /users/{uid} {
+      allow read: if me();
+      allow create: if me() && request.auth.uid == uid;
+      allow update: if me() && request.auth.uid == uid;
+    }
+    match /companies/{cid} {
+      allow read: if me();
+      allow create: if me();
+      allow update: if me();
+      match /{document=**} {
+        allow read, write: if me();
+      }
+    }
+  }
+}
+```
+
 ## 다음 단계에서 이어 붙일 지점
 
-1. **Firebase** — `AppState` 의 `checkIn`, `addSiteLog`, `addProject`, `toggleProjectStatus`,
-   `toggleProjectMember` 안을 Firestore 쓰기/스트림으로 바꾸면 화면 코드는 그대로 둘 수 있습니다.
+1. ~~Firebase~~ — 완료. `AppState` 의 `checkIn`, `addSiteLog`, `addProject`, `toggleProjectStatus`,
+   `toggleProjectMember` 가 실제로 Firestore 에 쓰고, 구독(`snapshots`)이 화면을 다시 맞춥니다.
+   다음은 보안 규칙을 로그인 기반으로 강화하고(`## Firebase 연동` 참고), 업체 코드 중복 확인을
+   트랜잭션으로 바꾸는 일입니다.
 2. **image_picker** — `lib/main.dart` 에 `[image_picker 연결 지점 1]`(사진 추가), `[image_picker 연결 지점 2]`
    (썸네일 표시) 주석이 있습니다. `SitePhoto` 에 `path` 필드를 추가하고 `PhotoThumb` 의 그라데이션을
    `Image.file(File(path))` 로 바꾸면 됩니다.

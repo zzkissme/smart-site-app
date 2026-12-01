@@ -22,11 +22,21 @@
 //   [12] 프로젝트 생성 다이얼로그
 //
 //  ▶ 지금 단계의 특징
-//    - 추가 패키지 없이 material.dart 만 사용합니다.
-//    - 데이터는 AppState 안의 인메모리 리스트입니다.
-//      앱을 끄면 더미데이터 상태로 돌아갑니다. → Firebase 연동 시
-//      AppState 의 각 메서드(checkIn, addSiteLog, addProject ...) 안에서
-//      Firestore 쓰기로 바꾸면 화면 코드는 그대로 둘 수 있습니다.
+//    - Firebase 연동 완료: firebase_core · firebase_auth · cloud_firestore
+//      · 설정: lib/firebase_options.dart (프로젝트 smart-site-app-5aae6, 웹)
+//      · Firebase 코드는 lib/cloud_backend.dart 에 모아 두었습니다.
+//    - 웹 실행(main)에서는 Firebase 를 초기화하고, 로그인한 계정의 업체 자료를
+//      Firestore 서브컬렉션에서 실시간(snapshots)으로 구독합니다.
+//        companies/{companyId}                 업체 + 업체 코드
+//        users/{uid}                           계정(role: owner/employee, companyId)
+//        companies/{companyId}/projects        현장
+//        companies/{companyId}/attendance      출근 기록
+//        companies/{companyId}/daily_logs      현장 일지
+//    - 새로고침해도 FirebaseAuth 세션이 남아 있어 로그인 · 업체 · 데이터가 유지됩니다.
+//    - 위젯 테스트는 Firebase 를 초기화하지 않고 `SmartSiteApp()` 만 띄웁니다.
+//      이때는 AppState 가 인메모리로 동작합니다(데모 시드 + 로컬 가입).
+//    - 데모 체험(김민수 · 김대표)은 지금도 인메모리 시드 데이터만 쓰므로
+//      Firebase 에 더미 데이터를 쓰지 않습니다.
 //    - 현장 사진은 image_picker 없이 "샘플 사진 카드"로 동작합니다.
 //      실제 연결 지점은 [8]번 섹션의 주석 두 곳([image_picker 연결 지점])에 표시했습니다.
 //    - 직원 출근에는 현장 선택이 없습니다. 현장별 인력은 프로젝트의 '배정 인원'
@@ -40,23 +50,37 @@
 //    - 로그인 · 가입은 업체(Company) 단위입니다. 사업자가 가입하면 업체 코드가
 //      발급되어 그 업체의 빈 공간이 열리고, 직원은 업체 코드를 넣어 같은 업체로
 //      들어옵니다. 데이터는 업체별로 나뉘어 있고, 지금 로그인한 업체의 것만 보입니다.
-//    - 로그인 정보는 인메모리입니다. (새로고침하면 데모 업체 · 데모 계정만 남습니다)
 //    - 관리자 모드는 [대시보드] · [직원 출근] · [프로젝트] 세 탭입니다.
 //      [직원 출근] 에서 달을 골라 직원별 출근일수를 리스트로 보고, 직원을 누르면
 //      그 달 출근 날짜를 확인합니다. 직원 모드의 출근 등록/취소가 즉시 반영됩니다.
 //    - 날짜 선택기(showDatePicker)는 기본이 영어입니다. 한국어로 바꾸려면
 //      pubspec.yaml 에 flutter_localizations 를 추가하고 MaterialApp 에
 //      localizationsDelegates / supportedLocales(locale: Locale('ko')) 를 지정하세요.
-//      (이번 단계는 "패키지 추가 없이"가 조건이라 달력 자체는 기본 로케일을 씁니다.)
 // =============================================================================
 
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-void main() {
-  runApp(const SmartSiteApp());
+import 'cloud_backend.dart';
+
+Future<void> main() async {
+  // Firebase 를 쓰려면 Flutter 바인딩이 먼저 준비되어 있어야 합니다.
+  WidgetsFlutterBinding.ensureInitialized();
+
+  CloudBackend? cloud;
+  String? cloudInitError;
+  try {
+    cloud = await CloudBackend.initialize();
+  } catch (error) {
+    // 초기화에 실패해도 데모 체험 · 로컬 가입은 그대로 쓸 수 있게 앱은 띄웁니다.
+    cloudInitError = '$error';
+    debugPrint('Firebase 초기화 실패: $error');
+  }
+
+  runApp(SmartSiteApp(cloud: cloud, cloudInitError: cloudInitError));
 }
 
 // -----------------------------------------------------------------------------
@@ -166,7 +190,14 @@ ThemeData buildAppTheme() {
 }
 
 class SmartSiteApp extends StatefulWidget {
-  const SmartSiteApp({super.key});
+  const SmartSiteApp({super.key, this.cloud, this.cloudInitError});
+
+  /// Firebase 백엔드 — 웹 실행에서는 main() 이 넘겨 줍니다.
+  /// 위젯 테스트에서는 null 이라 Firebase 없이(in-memory) 돌아갑니다.
+  final CloudBackend? cloud;
+
+  /// Firebase 초기화가 실패했을 때의 메시지 (로그인 화면에 안내)
+  final String? cloudInitError;
 
   @override
   State<SmartSiteApp> createState() => _SmartSiteAppState();
@@ -174,7 +205,17 @@ class SmartSiteApp extends StatefulWidget {
 
 class _SmartSiteAppState extends State<SmartSiteApp> {
   // 앱이 살아 있는 동안 유지되는 단일 상태 객체.
-  final AppState _state = AppState();
+  late final AppState _state = AppState(
+    cloud: widget.cloud,
+    cloudInitError: widget.cloudInitError,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    // 새로고침 · 앱 재시작 시 Firebase 에 남아 있는 로그인으로 세션을 복원합니다.
+    unawaited(_state.bootstrap());
+  }
 
   @override
   void dispose() {
@@ -482,8 +523,45 @@ class CompanyWorkspace {
 /// 화면에서는 `AppScope.of(context)` 로 꺼내 쓰고, 상태가 바뀌면
 /// notifyListeners() 덕분에 화면이 자동으로 다시 그려집니다.
 class AppState extends ChangeNotifier {
-  AppState() {
+  AppState({CloudBackend? cloud, String? cloudInitError})
+      : _cloud = cloud,
+        cloudInitError = cloudInitError,
+        _sessionReady = cloud == null ||
+            cloudInitError != null ||
+            cloud.currentUid == null {
     _seedDemoCompany();
+  }
+
+  // ── Firebase 백엔드 ───────────────────────────────────────────────────────
+
+  /// Firebase Auth · Firestore 백엔드. null 이면 인메모리 모드(테스트 · 데모).
+  final CloudBackend? _cloud;
+
+  /// Firebase 초기화 실패 메시지 (로그인 화면 안내용)
+  final String? cloudInitError;
+
+  /// 앱 시작 시 저장된 로그인 세션을 다 읽었는지 — false 이면 스플래시를 보여 줍니다.
+  bool _sessionReady;
+  bool get sessionReady => _sessionReady;
+
+  /// 실행 중인 Firestore 실시간 구독 (로그아웃 시 취소)
+  final List<StreamSubscription<dynamic>> _cloudSubscriptions =
+      <StreamSubscription<dynamic>>[];
+
+  /// Firestore 실시간 구독이 돌고 있는 업체 id (중복 구독 방지)
+  String? _liveCompanyId;
+
+  /// Firestore 쓰기 · 읽기에서 생긴 마지막 오류 문구 (있으면 화면에 안내)
+  String? cloudMessage;
+
+  /// Firebase 를 쓰는 실행인지 (웹 실행)
+  bool get isCloudMode => _cloud != null;
+
+  /// 지금 로그인한 계정이 Firestore 에 자료를 쓰는 실제 계정인지
+  /// — 데모 계정과 로컬(테스트) 계정은 메모리에만 저장합니다.
+  bool get isCloudSession {
+    final Account? account = _currentAccount;
+    return _cloud != null && account != null && !account.isDemo;
   }
 
   // ── 데모 업체 · 데모 계정 ─────────────────────────────────────────────
@@ -552,28 +630,109 @@ class AppState extends ChangeNotifier {
   static String _normalizeCompanyCode(String code) =>
       code.replaceAll(RegExp(r'\s'), '').toUpperCase();
 
-  /// 아이디로 로그인 — 실패하면 화면에 보여줄 안내 문구를 돌려줍니다.
-  String? signIn(String loginId) {
-    final String trimmed = loginId.trim();
-    if (trimmed.isEmpty) return '아이디를 입력해 주세요.';
-    final Account? account = _accountByLoginId(trimmed);
-    if (account == null) {
-      return '등록된 계정을 찾을 수 없습니다. 가입할 때 쓴 아이디를 확인해 주세요.';
+  /// 로컬(Firebase 없이) 가입 계정의 비밀번호 — 위젯 테스트 · 오프라인용입니다.
+  /// 실제 웹 실행에서는 Firebase Auth 가 비밀번호를 보관합니다.
+  final Map<String, String> _localPasswords = <String, String>{};
+
+  // ── 앱 시작 · 세션 복원 ──────────────────────────────────────────────
+
+  /// 앱 시작(새로고침 포함) 시, Firebase 에 남아 있는 로그인으로 세션을 복원합니다.
+  /// `FirebaseAuth.instance.currentUser` 가 있으면 users/{uid} 와 그 업체의 데이터를
+  /// 다시 읽어 로그인 상태로 시작합니다.
+  Future<void> bootstrap() async {
+    final CloudBackend? cloud = _cloud;
+    if (cloud == null) {
+      _sessionReady = true;
+      notifyListeners();
+      return;
     }
-    startSession(account);
-    return null;
+    try {
+      final CloudSession? session = await cloud.restoreSession();
+      if (session != null) {
+        _registerCloudCompany(session.company);
+        _currentAccount = _accountFromCloud(session.account);
+        _attachCloudCompany(session.account.companyId);
+      }
+    } catch (error) {
+      cloudMessage = _cloudMessageOf(error);
+      debugPrint('세션 복원 실패: $error');
+    }
+    _sessionReady = true;
+    notifyListeners();
+  }
+
+  /// 이메일 · 비밀번호 로그인. 실패하면 화면에 보여줄 안내 문구를 돌려줍니다.
+  Future<String?> signInWithPassword({
+    required String email,
+    required String password,
+  }) async {
+    final String mail = email.trim();
+    if (mail.isEmpty) return '이메일을 입력해 주세요.';
+    if (password.isEmpty) return '비밀번호를 입력해 주세요.';
+
+    final CloudBackend? cloud = _cloud;
+    if (cloud == null) {
+      // 인메모리 모드 — 이 앱에서 가입한 계정의 이메일 · 비밀번호로 로그인
+      final Account? account = _accountByLoginId(mail);
+      if (account == null) {
+        return '등록된 계정을 찾을 수 없습니다. 가입할 때 쓴 이메일을 확인해 주세요.';
+      }
+      if (account.isDemo) {
+        return '데모 계정입니다. 로그인 화면 아래 데모 버튼으로 들어가 주세요.';
+      }
+      final String? saved = _localPasswords[account.loginId.toLowerCase()];
+      if (saved != password) {
+        return '이메일 또는 비밀번호가 올바르지 않습니다.';
+      }
+      startSession(account);
+      return null;
+    }
+
+    try {
+      final CloudSession session =
+          await cloud.signIn(email: mail, password: password);
+      _registerCloudCompany(session.company);
+      startSession(_accountFromCloud(session.account));
+      return null;
+    } on CloudException catch (error) {
+      return error.message;
+    } catch (error) {
+      return friendlyFirestoreError(error);
+    }
   }
 
   /// 가입 직후 등, 계정을 바로 로그인 상태로 만듭니다.
   void startSession(Account account) {
     _currentAccount = account;
+    if (account.isDemo) {
+      // 데모 체험으로 들어가면 Firebase 로그인은 정리합니다.
+      // (새로고침했을 때 실제 계정으로 돌아가지 않도록)
+      final CloudBackend? cloud = _cloud;
+      if (cloud != null && cloud.currentUid != null) {
+        unawaited(cloud.signOut());
+      }
+    } else {
+      _attachCloudCompany(account.companyId);
+    }
     notifyListeners();
   }
 
-  void signOut() {
+  /// 로그아웃 — Firestore 실시간 구독을 끊고 Firebase 로그인도 해제합니다.
+  Future<void> signOut() async {
     if (_currentAccount == null) return;
+    _cancelCloudSubscriptions();
     _currentAccount = null;
+    cloudMessage = null;
     notifyListeners();
+
+    final CloudBackend? cloud = _cloud;
+    if (cloud != null) {
+      try {
+        await cloud.signOut();
+      } catch (_) {
+        // 이미 로그아웃된 경우 등 — 화면 상태는 위에서 정리했습니다.
+      }
+    }
   }
 
   /// 데모 업체(TEST-0000)로 바로 들어가기 — 로그인 화면의 원클릭 체험용
@@ -594,22 +753,51 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// 사업자 가입 — 새 업체와 업체 코드를 만들고 사업자 계정을 등록합니다.
+  /// 사업자 가입 — Firebase Auth 계정 → 새 업체와 고유 업체 코드(SITE-XXXX)
+  /// → Firestore companies/{companyId} + users/{uid}(role: owner)
   /// (로그인은 가입 완료 화면에서 [관리자 화면 시작하기] 를 누를 때 합니다)
-  SignupResult createCompanyAccount({
+  Future<SignupResult> createCompanyAccount({
     required String companyName,
     required String ownerName,
-    required String loginId,
-  }) {
+    required String email,
+    required String password,
+  }) async {
     final String company = companyName.trim();
     final String owner = ownerName.trim();
-    final String id = loginId.trim();
+    final String mail = email.trim();
 
-    if (company.isEmpty) return const SignupResult.failure('회사명을 입력해 주세요.');
-    if (owner.isEmpty) return const SignupResult.failure('대표자(관리자) 이름을 입력해 주세요.');
-    if (id.isEmpty) return const SignupResult.failure('아이디를 입력해 주세요.');
-    if (_accountByLoginId(id) != null) {
-      return const SignupResult.failure('이미 사용 중인 아이디입니다. 다른 아이디로 가입해 주세요.');
+    if (company.isEmpty) {
+      return const SignupResult.failure('회사명을 입력해 주세요.');
+    }
+    if (owner.isEmpty) {
+      return const SignupResult.failure('대표자(관리자) 이름을 입력해 주세요.');
+    }
+    final String? emailError = validateEmail(mail);
+    if (emailError != null) return SignupResult.failure(emailError);
+    final String? passwordError = validatePassword(password);
+    if (passwordError != null) return SignupResult.failure(passwordError);
+
+    final CloudBackend? cloud = _cloud;
+    if (cloud != null) {
+      try {
+        final CloudSession session = await cloud.signUpOwner(
+          companyName: company,
+          ownerName: owner,
+          email: mail,
+          password: password,
+        );
+        final Company model = _registerCloudCompany(session.company);
+        return SignupResult.success(_accountFromCloud(session.account), model);
+      } on CloudException catch (error) {
+        return SignupResult.failure(error.message);
+      } catch (error) {
+        return SignupResult.failure(friendlyFirestoreError(error));
+      }
+    }
+
+    // ── 인메모리 모드 (Firebase 없이) ──
+    if (_accountByLoginId(mail) != null) {
+      return const SignupResult.failure('이미 사용 중인 이메일입니다. 다른 이메일로 가입해 주세요.');
     }
 
     final Company created = Company(
@@ -624,48 +812,85 @@ class AppState extends ChangeNotifier {
 
     final Account account = Account(
       id: _nextId('acct'),
-      loginId: id,
+      loginId: mail,
       name: owner,
       role: UserRole.owner,
       companyId: created.id,
     );
     accounts.add(account);
+    _localPasswords[mail.toLowerCase()] = password;
     notifyListeners();
     return SignupResult.success(account, created);
   }
 
-  /// 직원 가입 — 업체 코드로 업체를 찾아 그 업체의 직원으로 등록합니다.
-  /// 가입 즉시 관리자 모드 [직원 출근] · 프로젝트 인원 배정에 보입니다.
-  SignupResult joinCompany({
+  /// 직원 가입 — 입력한 업체 코드로 Firestore companies 를 조회해 업체를 확인하고,
+  /// Firebase Auth 계정 → users/{uid}(role: employee, companyId) 를 만듭니다.
+  /// 가입 즉시 관리자 화면 [직원 출근] · 프로젝트 인원 배정에 보입니다.
+  Future<SignupResult> joinCompany({
     required String code,
     required String name,
-    required String loginId,
+    required String email,
+    required String password,
     String jobTitle = '',
-  }) {
-    final Company? company = companyByCode(code);
+  }) async {
+    final String rawCode = code.trim();
     final String employeeName = name.trim();
-    final String id = loginId.trim();
+    final String mail = email.trim();
     final String title = jobTitle.trim();
 
-    if (code.trim().isEmpty) return const SignupResult.failure('업체 코드를 입력해 주세요.');
+    if (rawCode.isEmpty) return const SignupResult.failure('업체 코드를 입력해 주세요.');
+    if (employeeName.isEmpty) return const SignupResult.failure('이름을 입력해 주세요.');
+    final String? emailError = validateEmail(mail);
+    if (emailError != null) return SignupResult.failure(emailError);
+    final String? passwordError = validatePassword(password);
+    if (passwordError != null) return SignupResult.failure(passwordError);
+
+    // 데모 업체(TEST-0000)는 메모리에만 있는 시드 데이터입니다.
+    final Company? localMatch = companyByCode(rawCode);
+    if (localMatch != null && localMatch.id == 'co-demo') {
+      return const SignupResult.failure(
+        '데모 업체에는 실제 계정으로 가입할 수 없습니다. 데모 버튼으로 둘러보거나 사업자에게 실제 코드를 받아 주세요.',
+      );
+    }
+
+    final CloudBackend? cloud = _cloud;
+    if (cloud != null) {
+      try {
+        final CloudSession session = await cloud.signUpEmployee(
+          code: rawCode,
+          name: employeeName,
+          jobTitle: title,
+          email: mail,
+          password: password,
+        );
+        final Company model = _registerCloudCompany(session.company);
+        return SignupResult.success(_accountFromCloud(session.account), model);
+      } on CloudException catch (error) {
+        return SignupResult.failure(error.message);
+      } catch (error) {
+        return SignupResult.failure(friendlyFirestoreError(error));
+      }
+    }
+
+    // ── 인메모리 모드 (Firebase 없이) ──
+    final Company? company = companyByCode(rawCode);
     if (company == null) {
       return const SignupResult.failure('업체 코드를 찾을 수 없습니다. 사업자에게 코드를 확인해 주세요.');
     }
-    if (employeeName.isEmpty) return const SignupResult.failure('이름을 입력해 주세요.');
-    if (id.isEmpty) return const SignupResult.failure('아이디를 입력해 주세요.');
-    if (_accountByLoginId(id) != null) {
-      return const SignupResult.failure('이미 사용 중인 아이디입니다. 다른 아이디로 가입해 주세요.');
+    if (_accountByLoginId(mail) != null) {
+      return const SignupResult.failure('이미 사용 중인 이메일입니다. 다른 이메일로 가입해 주세요.');
     }
 
     final Account account = Account(
       id: _nextId('acct'),
-      loginId: id,
+      loginId: mail,
       name: employeeName,
       role: UserRole.employee,
       companyId: company.id,
       jobTitle: title,
     );
     accounts.add(account);
+    _localPasswords[mail.toLowerCase()] = password;
 
     final CompanyWorkspace workspace =
         _workspaces[company.id] ??= CompanyWorkspace();
@@ -676,6 +901,23 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     return SignupResult.success(account, company);
+  }
+
+  /// 업체 코드로 업체 찾기 — 직원 가입 화면의 실시간 확인용.
+  /// Firebase 를 쓰면 Firestore companies 컬렉션을 조회합니다.
+  Future<Company?> lookupCompanyByCode(String code) async {
+    final Company? local = companyByCode(code);
+    if (local != null) return local;
+    final CloudBackend? cloud = _cloud;
+    if (cloud == null) return null;
+    try {
+      final CloudCompany? found = await cloud.findCompanyByCode(code);
+      if (found == null) return null;
+      return _registerCloudCompany(found);
+    } catch (error) {
+      debugPrint('업체 코드 조회 실패: $error');
+      return null;
+    }
   }
 
   /// 업체 코드 발급 — SITE-XXXX 네 자리 숫자, 중복 없이 만듭니다.
@@ -690,6 +932,288 @@ class AppState extends ChangeNotifier {
       number++;
     }
     return 'SITE-$number';
+  }
+
+  // ── Firebase 연동 보조 ─────────────────────────────────────────────────
+
+  /// Firestore 에서 읽은 업체를 앱 모델로 바꿔 [companies] 에 넣어 둡니다.
+  Company _registerCloudCompany(CloudCompany cloudCompany) {
+    final Company model = _companyModel(cloudCompany);
+    final int index = companies.indexWhere((Company c) => c.id == model.id);
+    if (index >= 0) {
+      companies[index] = model;
+    } else {
+      companies.add(model);
+    }
+    _workspaces.putIfAbsent(model.id, () => CompanyWorkspace());
+    return model;
+  }
+
+  Company _companyModel(CloudCompany c) => Company(
+        id: c.id,
+        name: c.name,
+        code: c.code,
+        ownerName: c.ownerName,
+        createdAt: c.createdAt,
+      );
+
+  Account _accountFromCloud(CloudAccount c) => Account(
+        id: c.uid,
+        loginId: c.email,
+        name: c.name,
+        role: c.isOwner ? UserRole.owner : UserRole.employee,
+        companyId: c.companyId,
+        jobTitle: c.jobTitle,
+      );
+
+  String _cloudMessageOf(Object error) {
+    if (error is CloudException) return error.message;
+    return friendlyFirestoreError(error);
+  }
+
+  void _cancelCloudSubscriptions() {
+    for (final StreamSubscription<dynamic> sub in _cloudSubscriptions) {
+      unawaited(sub.cancel());
+    }
+    _cloudSubscriptions.clear();
+    _liveCompanyId = null;
+  }
+
+  /// 업체 자료(직원 · 현장 · 출근 · 일지)를 Firestore 실시간 구독으로 연결합니다.
+  void _attachCloudCompany(String companyId) {
+    final CloudBackend? cloud = _cloud;
+    if (cloud == null || companyId.isEmpty) return;
+    if (_liveCompanyId == companyId && _cloudSubscriptions.isNotEmpty) return;
+    _cancelCloudSubscriptions();
+    _liveCompanyId = companyId;
+    _cloudSubscriptions.addAll(
+      cloud.listenCompany(
+        companyId: companyId,
+        onUsers: _applyCloudUsers,
+        onProjects: _applyCloudProjects,
+        onAttendance: _applyCloudAttendance,
+        onDailyLogs: _applyCloudLogs,
+        onError: (Object error) {
+          cloudMessage = _cloudMessageOf(error);
+          debugPrint('Firestore 구독 오류: $error');
+          notifyListeners();
+        },
+      ),
+    );
+  }
+
+  /// 직원 명단 — users 컬렉션 중 role: employee (관리자 계정은 제외)
+  void _applyCloudUsers(List<Map<String, dynamic>> rows) {
+    final List<Employee> list = <Employee>[];
+    for (final Map<String, dynamic> row in rows) {
+      if ((row['role'] as String?) != 'employee') continue;
+      final String name = (row['name'] as String?) ?? '';
+      if (name.isEmpty) continue;
+      final String title = (row['jobTitle'] as String?) ?? '';
+      list.add(Employee(name: name, role: title.isEmpty ? '직원' : title));
+    }
+    list.sort((Employee a, Employee b) => a.name.compareTo(b.name));
+    _workspace.employees
+      ..clear()
+      ..addAll(list);
+    notifyListeners();
+  }
+
+  void _applyCloudProjects(List<Map<String, dynamic>> rows) {
+    final List<Project> list = <Project>[];
+    for (final Map<String, dynamic> row in rows) {
+      final String id = (row['id'] as String?) ?? '';
+      if (id.isEmpty) continue;
+      final List<dynamic> rawNames =
+          (row['assignedEmployeeNames'] as List<dynamic>?) ?? const <dynamic>[];
+      list.add(
+        Project(
+          id: id,
+          name: (row['name'] as String?) ?? '현장',
+          address: (row['address'] as String?) ?? '주소 미등록',
+          client: (row['client'] as String?) ?? '발주처 미등록',
+          startDate: cloudDateTime(row['startDate']) ?? DateTime.now(),
+          status: (row['status'] as String?) == 'completed'
+              ? ProjectStatus.completed
+              : ProjectStatus.active,
+          assignedEmployeeNames: <String>[
+            for (final dynamic name in rawNames)
+              if (name is String) name,
+          ],
+        ),
+      );
+    }
+    list.sort((Project a, Project b) => a.startDate.compareTo(b.startDate));
+    _workspace.projects
+      ..clear()
+      ..addAll(list);
+    notifyListeners();
+  }
+
+  void _applyCloudAttendance(List<Map<String, dynamic>> rows) {
+    final List<AttendanceRecord> list = <AttendanceRecord>[];
+    for (final Map<String, dynamic> row in rows) {
+      final DateTime? checkIn = cloudDateTime(row['checkIn']);
+      if (checkIn == null) continue;
+      list.add(
+        AttendanceRecord(
+          id: (row['id'] as String?) ?? '',
+          employeeName: (row['employeeName'] as String?) ?? '',
+          checkIn: checkIn,
+        ),
+      );
+    }
+    list.sort((AttendanceRecord a, AttendanceRecord b) =>
+        a.checkIn.compareTo(b.checkIn));
+    _workspace.attendance
+      ..clear()
+      ..addAll(list);
+    notifyListeners();
+  }
+
+  void _applyCloudLogs(List<Map<String, dynamic>> rows) {
+    final List<SiteLog> list = <SiteLog>[];
+    for (final Map<String, dynamic> row in rows) {
+      final String id = (row['id'] as String?) ?? '';
+      if (id.isEmpty) continue;
+      final DateTime? date = cloudDateTime(row['date']);
+      if (date == null) continue;
+
+      final List<dynamic> rawWorkers =
+          (row['workerNames'] as List<dynamic>?) ?? const <dynamic>[];
+      final List<dynamic> rawMaterials =
+          (row['materials'] as List<dynamic>?) ?? const <dynamic>[];
+      final List<dynamic> rawPhotos =
+          (row['photos'] as List<dynamic>?) ?? const <dynamic>[];
+
+      list.add(
+        SiteLog(
+          id: id,
+          projectId: (row['projectId'] as String?) ?? '',
+          date: date,
+          author: (row['author'] as String?) ?? '',
+          workerCount: (row['workerCount'] as num?)?.toInt() ?? 0,
+          workerNames: <String>[
+            for (final dynamic name in rawWorkers)
+              if (name is String) name,
+          ],
+          materials: <MaterialUsage>[
+            for (final dynamic item in rawMaterials)
+              if (item is Map)
+                MaterialUsage(
+                  name: (item['name'] as String?) ?? '',
+                  quantity: (item['quantity'] as num?)?.toDouble() ?? 0,
+                  unit: (item['unit'] as String?) ?? '',
+                ),
+          ],
+          photos: <SitePhoto>[
+            for (final dynamic item in rawPhotos)
+              if (item is Map)
+                SitePhoto(
+                  id: (item['id'] as String?) ?? '',
+                  caption: (item['caption'] as String?) ?? '',
+                  paletteIndex: (item['paletteIndex'] as num?)?.toInt() ?? 0,
+                ),
+          ],
+          memo: (row['memo'] as String?) ?? '',
+          createdAt: cloudDateTime(row['createdAt']) ?? date,
+        ),
+      );
+    }
+    _workspace.logs
+      ..clear()
+      ..addAll(list);
+    notifyListeners();
+  }
+
+  // ── Firestore 쓰기 (실시간 구독이 화면을 다시 맞춰 줍니다) ───────────────
+
+  /// 새 기록 id — Firestore 를 쓰는 계정에서는 실행마다 겹치지 않는 id 를 씁니다.
+  String _newId(String prefix) => isCloudSession
+      ? '$prefix-${DateTime.now().microsecondsSinceEpoch}'
+      : _nextId(prefix);
+
+  void _pushProject(Project project) {
+    if (!isCloudSession) return;
+    final String companyId = _currentAccount!.companyId;
+    _cloud!
+        .saveProject(
+      companyId: companyId,
+      projectId: project.id,
+      data: <String, dynamic>{
+        'name': project.name,
+        'address': project.address,
+        'client': project.client,
+        'startDate': project.startDate,
+        'status': project.isActive ? 'active' : 'completed',
+        'assignedEmployeeNames': project.assignedEmployeeNames,
+      },
+    )
+        .catchError(_noteCloudError);
+  }
+
+  void _pushAttendance(AttendanceRecord record) {
+    if (!isCloudSession) return;
+    final String companyId = _currentAccount!.companyId;
+    _cloud!
+        .saveAttendance(
+      companyId: companyId,
+      recordId: record.id,
+      employeeName: record.employeeName,
+      checkIn: record.checkIn,
+    )
+        .catchError(_noteCloudError);
+  }
+
+  void _removeAttendance(String recordId) {
+    if (!isCloudSession) return;
+    final String companyId = _currentAccount!.companyId;
+    _cloud!
+        .deleteAttendance(companyId: companyId, recordId: recordId)
+        .catchError(_noteCloudError);
+  }
+
+  void _pushSiteLog(SiteLog log) {
+    if (!isCloudSession) return;
+    final String companyId = _currentAccount!.companyId;
+    _cloud!
+        .saveDailyLog(
+      companyId: companyId,
+      logId: log.id,
+      data: <String, dynamic>{
+        'projectId': log.projectId,
+        'date': log.date,
+        'author': log.author,
+        'workerCount': log.workerCount,
+        'workerNames': log.workerNames,
+        'materials': <Map<String, dynamic>>[
+          for (final MaterialUsage m in log.materials)
+            <String, dynamic>{
+              'name': m.name,
+              'quantity': m.quantity,
+              'unit': m.unit,
+            },
+        ],
+        'photos': <Map<String, dynamic>>[
+          for (final SitePhoto p in log.photos)
+            <String, dynamic>{
+              'id': p.id,
+              'caption': p.caption,
+              'paletteIndex': p.paletteIndex,
+            },
+        ],
+        'memo': log.memo,
+        'createdAt': log.createdAt,
+      },
+    )
+        .catchError(_noteCloudError);
+  }
+
+  /// Firestore 쓰기 실패 — 화면에 안내할 문구를 남겨 둡니다.
+  void _noteCloudError(Object error) {
+    cloudMessage = _cloudMessageOf(error);
+    debugPrint('Firestore 쓰기 실패: $error');
+    notifyListeners();
   }
 
   /// 지금 로그인한 업체의 데이터 공간. (로그인 전에는 빈 임시 공간)
@@ -900,15 +1424,15 @@ class AppState extends ChangeNotifier {
     if (target.isAfter(today)) return false;
     if (recordForDay(who, target) != null) return false;
 
-    attendance.add(
-      AttendanceRecord(
-        id: _nextId('att'),
-        employeeName: who,
-        checkIn: isSameDay(target, today)
-            ? DateTime.now()
-            : target.add(kDefaultCheckInOffset),
-      ),
+    final AttendanceRecord record = AttendanceRecord(
+      id: _newId('att'),
+      employeeName: who,
+      checkIn: isSameDay(target, today)
+          ? DateTime.now()
+          : target.add(kDefaultCheckInOffset),
     );
+    attendance.add(record);
+    _pushAttendance(record);
     notifyListeners();
     return true;
   }
@@ -919,10 +1443,16 @@ class AppState extends ChangeNotifier {
   bool cancelCheckIn({String? employee, DateTime? day}) {
     final String who = employee ?? currentUserName;
     final DateTime target = dayOf(day ?? DateTime.now());
-    final int before = attendance.length;
+    final List<AttendanceRecord> removed = attendance
+        .where((AttendanceRecord r) =>
+            r.employeeName == who && isSameDay(r.checkIn, target))
+        .toList();
+    if (removed.isEmpty) return false;
     attendance.removeWhere((AttendanceRecord r) =>
         r.employeeName == who && isSameDay(r.checkIn, target));
-    if (attendance.length == before) return false;
+    for (final AttendanceRecord record in removed) {
+      _removeAttendance(record.id);
+    }
     notifyListeners();
     return true;
   }
@@ -939,7 +1469,7 @@ class AppState extends ChangeNotifier {
     String? author,
   }) {
     final SiteLog log = SiteLog(
-      id: _nextId('log'),
+      id: _newId('log'),
       projectId: projectId,
       date: date,
       author: author ?? currentUserName,
@@ -951,6 +1481,7 @@ class AppState extends ChangeNotifier {
       createdAt: DateTime.now(),
     );
     logs.add(log);
+    _pushSiteLog(log);
     notifyListeners();
     return log;
   }
@@ -962,7 +1493,7 @@ class AppState extends ChangeNotifier {
     required String client,
   }) {
     final Project project = Project(
-      id: _nextId('p'),
+      id: _newId('p'),
       name: name,
       address: address,
       client: client,
@@ -970,6 +1501,7 @@ class AppState extends ChangeNotifier {
       status: ProjectStatus.active,
     );
     projects.add(project);
+    _pushProject(project);
     notifyListeners();
     return project;
   }
@@ -982,6 +1514,7 @@ class AppState extends ChangeNotifier {
     projects[index] = current.copyWith(
       status: current.isActive ? ProjectStatus.completed : ProjectStatus.active,
     );
+    _pushProject(projects[index]);
     notifyListeners();
   }
 
@@ -999,6 +1532,7 @@ class AppState extends ChangeNotifier {
     projects[index] = current.copyWith(
       assignedEmployeeNames: List<String>.unmodifiable(names),
     );
+    _pushProject(projects[index]);
     notifyListeners();
   }
 
@@ -1821,13 +2355,35 @@ String friendlyDateLabel(DateTime date) {
 //    직원은 업체 코드를 입력해 같은 업체로 들어옵니다.
 // -----------------------------------------------------------------------------
 
-/// 로그인 상태에 따라 인증 화면과 앱 셸을 나눕니다.
+/// 이메일 형식 검사 — 문제가 있으면 화면에 보여 줄 안내 문구를 돌려줍니다.
+String? validateEmail(String email) {
+  final String value = email.trim();
+  if (value.isEmpty) return '이메일을 입력해 주세요.';
+  final RegExp pattern = RegExp(r'^[\w.+-]+@[\w-]+\.[\w.-]+$');
+  if (!pattern.hasMatch(value)) {
+    return '이메일 형식이 올바르지 않습니다. 예: you@example.com';
+  }
+  return null;
+}
+
+/// 비밀번호 검사 (Firebase 기준 6자 이상)
+String? validatePassword(String password) {
+  if (password.isEmpty) return '비밀번호를 입력해 주세요.';
+  if (password.length < 6) return '비밀번호는 6자 이상 입력해 주세요.';
+  return null;
+}
+
+/// 로그인 상태에 따라 화면을 고르는 지점 (로그인 전 → 로그인 화면, 후 → 앱 셸)
 class AuthGate extends StatelessWidget {
   const AuthGate({super.key});
 
   @override
   Widget build(BuildContext context) {
     final AppState state = AppScope.of(context);
+
+    // 저장된 로그인(Firebase 세션)을 확인하는 동안은 스플래시를 보여 줍니다.
+    if (!state.sessionReady) return const SessionLoadingScreen();
+
     final Account? account = state.currentAccount;
 
     if (account == null) return const AuthScreen();
@@ -1841,6 +2397,65 @@ class AuthGate extends StatelessWidget {
       key: ValueKey<String>(account.id),
       initialMode: account.role.isOwner ? AppMode.admin : AppMode.employee,
       allowModeSwitch: account.isDemo && account.role.isOwner,
+    );
+  }
+}
+
+/// 앱을 새로 열었을 때(새로고침 포함) 저장된 로그인 세션을 확인하는 동안 보이는 화면.
+class SessionLoadingScreen extends StatelessWidget {
+  const SessionLoadingScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: <Color>[Color(0xFF0E3457), Color(0xFF1F64A8)],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ),
+        ),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 62,
+                height: 62,
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    colors: <Color>[Color(0xFF2C7BE5), Color(0xFF63B0F2)],
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                  ),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: const Icon(Icons.apartment_rounded,
+                    color: Colors.white, size: 32),
+              ),
+              const SizedBox(height: 22),
+              const SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.6,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                '로그인 정보를 불러오는 중…',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -2318,7 +2933,7 @@ class ProfileSheet extends StatelessWidget {
             Row(
               children: <Widget>[
                 Text(
-                  '아이디',
+                  '이메일',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: scheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
@@ -2351,7 +2966,7 @@ class ProfileSheet extends StatelessWidget {
             OutlinedButton.icon(
               onPressed: () {
                 Navigator.of(context).pop();
-                state.signOut();
+                unawaited(state.signOut());
               },
               icon: const Icon(Icons.logout_rounded, size: 18),
               label: const Text('로그아웃 / 다른 계정으로 전환'),
@@ -2464,15 +3079,26 @@ class _AuthScreenState extends State<AuthScreen> {
   _SignUpRole _role = _SignUpRole.owner;
 
   final TextEditingController _loginId = TextEditingController();
+  final TextEditingController _loginPassword = TextEditingController();
   final TextEditingController _companyName = TextEditingController();
   final TextEditingController _ownerName = TextEditingController();
+  final TextEditingController _ownerPassword = TextEditingController();
   final TextEditingController _joinCode = TextEditingController();
   final TextEditingController _joinName = TextEditingController();
   final TextEditingController _joinJobTitle = TextEditingController();
   final TextEditingController _joinLoginId = TextEditingController();
+  final TextEditingController _joinPassword = TextEditingController();
 
   String? _signInError;
   String? _signUpError;
+
+  /// Firebase · 인메모리 처리 중 — 버튼을 잠그고 진행 표시를 보여 줍니다.
+  bool _busy = false;
+
+  /// 직원 가입 — 업체 코드 실시간 확인 결과
+  Company? _codeMatch;
+  bool _codeChecking = false;
+  Timer? _codeLookupTimer;
 
   /// 사업자 가입 완료 → 업체 코드 발급 화면에 쓸 값
   Company? _issuedCompany;
@@ -2480,14 +3106,31 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   void dispose() {
+    _codeLookupTimer?.cancel();
     _loginId.dispose();
+    _loginPassword.dispose();
     _companyName.dispose();
     _ownerName.dispose();
+    _ownerPassword.dispose();
     _joinCode.dispose();
     _joinName.dispose();
     _joinJobTitle.dispose();
     _joinLoginId.dispose();
+    _joinPassword.dispose();
     super.dispose();
+  }
+
+  /// 버튼 안의 진행 표시 — 처리 중이면 동그라미, 아니면 글자
+  Widget _buttonLabel(String label) {
+    if (!_busy) return Text(label);
+    return SizedBox(
+      width: 20,
+      height: 20,
+      child: CircularProgressIndicator(
+        strokeWidth: 2.2,
+        color: Theme.of(context).colorScheme.onPrimary,
+      ),
+    );
   }
 
   @override
@@ -2631,7 +3274,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
     return <Widget>[
       Text(
-        '아이디로 로그인',
+        '이메일로 로그인',
         style: theme.textTheme.titleMedium?.copyWith(
           fontWeight: FontWeight.w800,
           letterSpacing: -0.3,
@@ -2639,7 +3282,7 @@ class _AuthScreenState extends State<AuthScreen> {
       ),
       const SizedBox(height: 4),
       Text(
-        '가입할 때 쓴 이메일 또는 휴대폰 번호를 입력해 주세요.',
+        '가입할 때 등록한 이메일과 비밀번호를 입력해 주세요.',
         style: theme.textTheme.bodySmall?.copyWith(
           color: theme.colorScheme.onSurfaceVariant,
           height: 1.35,
@@ -2650,11 +3293,28 @@ class _AuthScreenState extends State<AuthScreen> {
         controller: _loginId,
         key: const Key('auth-login-id'),
         keyboardType: TextInputType.emailAddress,
-        textInputAction: TextInputAction.done,
+        textInputAction: TextInputAction.next,
+        autofillHints: const <String>[AutofillHints.email],
         decoration: const InputDecoration(
-          labelText: '아이디',
-          hintText: 'you@example.com 또는 010-0000-0000',
-          prefixIcon: Icon(Icons.person_outline_rounded),
+          labelText: '이메일',
+          hintText: 'you@example.com',
+          prefixIcon: Icon(Icons.mail_outline_rounded),
+        ),
+        onChanged: (_) {
+          if (_signInError != null) setState(() => _signInError = null);
+        },
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _loginPassword,
+        key: const Key('auth-login-password'),
+        obscureText: true,
+        textInputAction: TextInputAction.done,
+        autofillHints: const <String>[AutofillHints.password],
+        decoration: const InputDecoration(
+          labelText: '비밀번호',
+          hintText: '6자 이상',
+          prefixIcon: Icon(Icons.lock_outline_rounded),
         ),
         onChanged: (_) {
           if (_signInError != null) setState(() => _signInError = null);
@@ -2667,7 +3327,7 @@ class _AuthScreenState extends State<AuthScreen> {
         const SizedBox(height: 12),
       FilledButton(
         key: const Key('auth-signin-submit'),
-        onPressed: () => _submitSignIn(state),
+        onPressed: _busy ? null : () => _submitSignIn(state),
         style: FilledButton.styleFrom(
           minimumSize: const Size.fromHeight(50),
           shape: RoundedRectangleBorder(
@@ -2678,7 +3338,7 @@ class _AuthScreenState extends State<AuthScreen> {
             fontSize: 15,
           ),
         ),
-        child: const Text('로그인'),
+        child: _buttonLabel('로그인'),
       ),
       if (registered.isNotEmpty) ...<Widget>[
         const SizedBox(height: 14),
@@ -2704,8 +3364,10 @@ class _AuthScreenState extends State<AuthScreen> {
                 ),
                 label: Text('${a.name} · ${a.role.workspaceLabel}'),
                 onPressed: () {
-                  _loginId.text = a.loginId;
-                  _submitSignIn(state);
+                  setState(() {
+                    _loginId.text = a.loginId;
+                    _signInError = null;
+                  });
                 },
               ),
           ],
@@ -2902,10 +3564,27 @@ class _AuthScreenState extends State<AuthScreen> {
         controller: _loginId,
         key: const Key('auth-owner-login-id'),
         keyboardType: TextInputType.emailAddress,
+        textInputAction: TextInputAction.next,
+        autofillHints: const <String>[AutofillHints.email],
         decoration: const InputDecoration(
-          labelText: '아이디',
-          hintText: '이메일 또는 휴대폰 번호',
-          prefixIcon: Icon(Icons.alternate_email_rounded),
+          labelText: '이메일',
+          hintText: 'you@example.com',
+          prefixIcon: Icon(Icons.mail_outline_rounded),
+        ),
+        onChanged: (_) {
+          if (_signUpError != null) setState(() => _signUpError = null);
+        },
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _ownerPassword,
+        key: const Key('auth-owner-password'),
+        obscureText: true,
+        autofillHints: const <String>[AutofillHints.newPassword],
+        decoration: const InputDecoration(
+          labelText: '비밀번호',
+          hintText: '6자 이상',
+          prefixIcon: Icon(Icons.lock_outline_rounded),
         ),
         onChanged: (_) {
           if (_signUpError != null) setState(() => _signUpError = null);
@@ -2917,7 +3596,7 @@ class _AuthScreenState extends State<AuthScreen> {
         const SizedBox(height: 14),
       FilledButton(
         key: const Key('auth-owner-submit'),
-        onPressed: () => _submitOwnerSignUp(state),
+        onPressed: _busy ? null : () => _submitOwnerSignUp(state),
         style: FilledButton.styleFrom(
           minimumSize: const Size.fromHeight(50),
           shape: RoundedRectangleBorder(
@@ -2928,7 +3607,7 @@ class _AuthScreenState extends State<AuthScreen> {
             fontSize: 15,
           ),
         ),
-        child: const Text('가입하고 업체 코드 받기'),
+        child: _buttonLabel('가입하고 업체 코드 받기'),
       ),
     ];
   }
@@ -2936,7 +3615,8 @@ class _AuthScreenState extends State<AuthScreen> {
   List<Widget> _buildEmployeeFields(BuildContext context, AppState state) {
     final ThemeData theme = Theme.of(context);
     final bool hasCode = _joinCode.text.trim().isNotEmpty;
-    final Company? matched = state.companyByCode(_joinCode.text);
+    final Company? matched = _matchedCompanyFor(state);
+    final bool unknownCode = hasCode && !_codeChecking && matched == null;
 
     return <Widget>[
       Text(
@@ -2968,17 +3648,26 @@ class _AuthScreenState extends State<AuthScreen> {
           hintText: '예: ${AppState.demoCompanyCode}',
           prefixIcon: const Icon(Icons.vpn_key_outlined),
           suffixIcon: hasCode
-              ? Icon(
-                  matched != null
-                      ? Icons.check_circle_rounded
-                      : Icons.error_outline_rounded,
-                  color: matched != null
-                      ? kAttendanceColor
-                      : theme.colorScheme.error,
-                )
+              ? (_codeChecking
+                  ? const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                    )
+                  : Icon(
+                      matched != null
+                          ? Icons.check_circle_rounded
+                          : Icons.error_outline_rounded,
+                      color: matched != null
+                          ? kAttendanceColor
+                          : theme.colorScheme.error,
+                    ))
               : null,
         ),
-        onChanged: (_) => setState(() {}),
+        onChanged: (_) => _onCodeChanged(state),
       ),
       if (hasCode)
         Padding(
@@ -2990,15 +3679,18 @@ class _AuthScreenState extends State<AuthScreen> {
                     ? Icons.check_circle_rounded
                     : Icons.error_outline_rounded,
                 size: 15,
-                color:
-                    matched != null ? kAttendanceColor : theme.colorScheme.error,
+                color: matched != null
+                    ? kAttendanceColor
+                    : theme.colorScheme.error,
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  matched != null
-                      ? '업체 확인 · ${matched.name}'
-                      : '등록되지 않은 업체 코드입니다',
+                  _codeChecking
+                      ? '업체 코드 확인 중…'
+                      : (matched != null
+                          ? '업체 확인 · ${matched.name}'
+                          : '등록되지 않은 업체 코드입니다'),
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -3038,10 +3730,27 @@ class _AuthScreenState extends State<AuthScreen> {
         controller: _joinLoginId,
         key: const Key('auth-join-login-id'),
         keyboardType: TextInputType.emailAddress,
+        textInputAction: TextInputAction.next,
+        autofillHints: const <String>[AutofillHints.email],
         decoration: const InputDecoration(
-          labelText: '아이디',
-          hintText: '이메일 또는 휴대폰 번호',
-          prefixIcon: Icon(Icons.alternate_email_rounded),
+          labelText: '이메일',
+          hintText: 'you@example.com',
+          prefixIcon: Icon(Icons.mail_outline_rounded),
+        ),
+        onChanged: (_) {
+          if (_signUpError != null) setState(() => _signUpError = null);
+        },
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _joinPassword,
+        key: const Key('auth-join-password'),
+        obscureText: true,
+        autofillHints: const <String>[AutofillHints.newPassword],
+        decoration: const InputDecoration(
+          labelText: '비밀번호',
+          hintText: '6자 이상',
+          prefixIcon: Icon(Icons.lock_outline_rounded),
         ),
         onChanged: (_) {
           if (_signUpError != null) setState(() => _signUpError = null);
@@ -3049,11 +3758,13 @@ class _AuthScreenState extends State<AuthScreen> {
       ),
       if (_signUpError != null)
         _AuthError(_signUpError!)
+      else if (unknownCode)
+        const SizedBox(height: 14)
       else
         const SizedBox(height: 14),
       FilledButton(
         key: const Key('auth-join-submit'),
-        onPressed: () => _submitEmployeeSignUp(state),
+        onPressed: _busy ? null : () => _submitEmployeeSignUp(state),
         style: FilledButton.styleFrom(
           minimumSize: const Size.fromHeight(50),
           shape: RoundedRectangleBorder(
@@ -3064,54 +3775,157 @@ class _AuthScreenState extends State<AuthScreen> {
             fontSize: 15,
           ),
         ),
-        child: const Text('가입 완료'),
+        child: _buttonLabel('가입 완료'),
       ),
     ];
   }
 
-  // ── 동작 ──────────────────────────────────────────────────────────────────
-
-  void _submitSignIn(AppState state) {
-    FocusScope.of(context).unfocus();
-    final String? error = state.signIn(_loginId.text);
-    if (error != null) {
-      setState(() => _signInError = error);
-      return;
+  /// 업체 코드 입력에 대한 확인 결과 — 인메모리 모드는 즉시, Firebase 는 조회 결과
+  Company? _matchedCompanyFor(AppState state) {
+    if (!state.isCloudMode) return state.companyByCode(_joinCode.text);
+    final Company? match = _codeMatch;
+    if (match == null) return null;
+    // 입력이 바뀌었으면 이전 결과는 쓰지 않습니다.
+    if (match.code.replaceAll(RegExp(r'[\s-]'), '').toUpperCase() !=
+        _joinCode.text.replaceAll(RegExp(r'[\s-]'), '').toUpperCase()) {
+      return null;
     }
-    setState(() => _signInError = null);
+    return match;
   }
 
-  void _submitOwnerSignUp(AppState state) {
-    FocusScope.of(context).unfocus();
-    final SignupResult result = state.createCompanyAccount(
-      companyName: _companyName.text,
-      ownerName: _ownerName.text,
-      loginId: _loginId.text,
-    );
-    if (!result.isSuccess) {
-      setState(() => _signUpError = result.error);
+  /// 업체 코드 실시간 확인 — 350ms 쉬었다가 Firestore companies 를 조회합니다.
+  void _onCodeChanged(AppState state) {
+    final String code = _joinCode.text.trim();
+    _codeLookupTimer?.cancel();
+    if (code.isEmpty) {
+      setState(() {
+        _codeMatch = null;
+        _codeChecking = false;
+      });
+      return;
+    }
+    if (!state.isCloudMode) {
+      setState(() {
+        _codeMatch = state.companyByCode(code);
+        _codeChecking = false;
+      });
+      return;
+    }
+    // 데모 업체 코드는 메모리에 있으므로 바로 확인됩니다.
+    final Company? local = state.companyByCode(code);
+    if (local != null) {
+      setState(() {
+        _codeMatch = local;
+        _codeChecking = false;
+      });
       return;
     }
     setState(() {
-      _signUpError = null;
-      _issuedCompany = result.company;
-      _issuedAccount = result.account;
+      _codeMatch = null;
+      _codeChecking = true;
+    });
+    _codeLookupTimer = Timer(const Duration(milliseconds: 350), () async {
+      final Company? found = await state.lookupCompanyByCode(code);
+      if (!mounted) return;
+      if (_joinCode.text.trim() != code) return; // 그사이 입력이 바뀜
+      setState(() {
+        _codeMatch = found;
+        _codeChecking = false;
+      });
     });
   }
 
-  void _submitEmployeeSignUp(AppState state) {
+  // ── 동작 ──────────────────────────────────────────────────────────────────
+
+  Future<void> _submitSignIn(AppState state) async {
+    if (_busy) return;
     FocusScope.of(context).unfocus();
-    final SignupResult result = state.joinCompany(
-      code: _joinCode.text,
-      name: _joinName.text,
-      loginId: _joinLoginId.text,
-      jobTitle: _joinJobTitle.text,
-    );
+    setState(() {
+      _busy = true;
+      _signInError = null;
+    });
+    String? error;
+    try {
+      error = await state.signInWithPassword(
+        email: _loginId.text,
+        password: _loginPassword.text,
+      );
+    } catch (caught) {
+      error = friendlyFirestoreError(caught);
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _signInError = error;
+    });
+  }
+
+  Future<void> _submitOwnerSignUp(AppState state) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _signUpError = null;
+    });
+    SignupResult? result;
+    try {
+      result = await state.createCompanyAccount(
+        companyName: _companyName.text,
+        ownerName: _ownerName.text,
+        email: _loginId.text,
+        password: _ownerPassword.text,
+      );
+    } catch (caught) {
+      result = SignupResult.failure(friendlyFirestoreError(caught));
+    }
+    if (!mounted) return;
     if (!result.isSuccess) {
-      setState(() => _signUpError = result.error);
+      setState(() {
+        _busy = false;
+        _signUpError = result!.error;
+      });
       return;
     }
-    _signUpError = null;
+    final SignupResult success = result;
+    setState(() {
+      _busy = false;
+      _signUpError = null;
+      _issuedCompany = success.company;
+      _issuedAccount = success.account;
+    });
+  }
+
+  Future<void> _submitEmployeeSignUp(AppState state) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _signUpError = null;
+    });
+    SignupResult? result;
+    try {
+      result = await state.joinCompany(
+        code: _joinCode.text,
+        name: _joinName.text,
+        email: _joinLoginId.text,
+        password: _joinPassword.text,
+        jobTitle: _joinJobTitle.text,
+      );
+    } catch (caught) {
+      result = SignupResult.failure(friendlyFirestoreError(caught));
+    }
+    if (!mounted) return;
+    if (!result.isSuccess) {
+      setState(() {
+        _busy = false;
+        _signUpError = result!.error;
+      });
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _signUpError = null;
+    });
     state.startSession(result.account!);
   }
 
@@ -3245,7 +4059,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         Divider(color: theme.colorScheme.outlineVariant),
                         _AuthInfoRow(label: '대표자', value: company.ownerName),
                         Divider(color: theme.colorScheme.outlineVariant),
-                        _AuthInfoRow(label: '아이디', value: account.loginId),
+                        _AuthInfoRow(label: '이메일', value: account.loginId),
                       ],
                     ),
                   ),

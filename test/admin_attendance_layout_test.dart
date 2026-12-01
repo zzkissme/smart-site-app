@@ -31,7 +31,7 @@ void main() {
     await tester.pumpWidget(const SmartSiteApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('아이디로 로그인'), findsOneWidget);
+    expect(find.text('이메일로 로그인'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // 회원가입(사업자 · 직원) 화면도 좁은 폭에서 확인
