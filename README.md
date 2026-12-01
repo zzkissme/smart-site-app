@@ -93,6 +93,9 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 - 저장 필드에 `signInProvider: 'google'`(선택: `photoUrl`)을 함께 남겨, 나중에 로그인 수단을 구분할 수 있습니다.
 - 테스트: `test/google_auth_test.dart` — 버튼 노출, 처음 Google 계정의 가입 마무리 분기(사업자 · 직원),
   이미 가입한 Google 계정의 바로 진입, 취소 · 팝업 차단 오류 문구를 Firebase 없이(가짜 `GoogleAuthClient`) 확인합니다.
+- iOS / Android 앱으로 확장할 때: 지금 코드는 **웹(팝업 · 리디렉션)** 경로입니다. 네이티브 앱에서는
+  `google_sign_in` 패키지로 ID 토큰을 받아 `GoogleAuthProvider.credential(idToken: ...)` +
+  `signInWithCredential()` 로 로그인하고, Firebase 콘솔에 Android(SHA-1) · iOS 앱을 등록해야 합니다.
 
 ## 화면 구성
 
