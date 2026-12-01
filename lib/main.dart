@@ -874,8 +874,7 @@ class AppState extends ChangeNotifier {
       lastMonth.year,
       lastMonth.month,
       today,
-      skipModulus: 11,
-      skipResidue: 5,
+      skipEvery: 11,
       extraSaturday: true,
     );
     _seedAttendanceMonth(
@@ -883,20 +882,19 @@ class AppState extends ChangeNotifier {
       today.year,
       today.month,
       today,
-      skipModulus: 11,
-      skipResidue: 5,
+      skipEvery: 11,
       extraSaturday: true,
     );
 
-    // 동료 직원들의 지난달 출근 기록 — 관리자 모드 [직원 출근] 리스트에서
+    // 동료 직원들의 지난달 · 이번 달(어제까지) 기록 — 관리자 모드 [직원 출근] 리스트에서
     // 사람마다 월별 출근일수가 다르게 보이도록 휴무일과 출근 시각을 조금씩 어긋나게 넣습니다.
     _seedAttendanceMonth(
       '이수진',
       lastMonth.year,
       lastMonth.month,
       today,
-      skipModulus: 7,
-      skipResidue: 3,
+      skipEvery: 9,
+      skipOffset: 1,
       extraSaturday: false,
       minuteShift: 4,
     );
@@ -905,8 +903,8 @@ class AppState extends ChangeNotifier {
       lastMonth.year,
       lastMonth.month,
       today,
-      skipModulus: 9,
-      skipResidue: 1,
+      skipEvery: 8,
+      skipOffset: 0,
       extraSaturday: true,
       minuteShift: 7,
     );
@@ -915,23 +913,53 @@ class AppState extends ChangeNotifier {
       lastMonth.year,
       lastMonth.month,
       today,
-      skipModulus: 13,
-      skipResidue: 6,
+      skipEvery: 0,
+      extraSaturday: true,
+      minuteShift: 1,
+    );
+
+    // 이번 달도 어제까지 같이 채워 둡니다. (이번 달을 봤을 때 동료가 0일로만 보이지 않게)
+    _seedAttendanceMonth(
+      '이수진',
+      today.year,
+      today.month,
+      today,
+      skipEvery: 9,
+      skipOffset: 1,
       extraSaturday: false,
+      minuteShift: 4,
+    );
+    _seedAttendanceMonth(
+      '박지훈',
+      today.year,
+      today.month,
+      today,
+      skipEvery: 8,
+      skipOffset: 0,
+      extraSaturday: true,
+      minuteShift: 7,
+    );
+    _seedAttendanceMonth(
+      '최영호',
+      today.year,
+      today.month,
+      today,
+      skipEvery: 0,
+      extraSaturday: true,
       minuteShift: 1,
     );
   }
 
   /// 한 달치 출근 기록 — 평일 위주로 채우고, [extraSaturday] 를 켜면 두 번째 토요일도 출근합니다.
-  /// [skipModulus] · [skipResidue] 로 휴무일을 흘뿌리고, [minuteShift] 로 출근 시각을 조금씩 달리해
-  /// 직원마다 기록이 똑같이 복사된 것처럼 보이지 않게 합니다.
+  /// [skipEvery] 가 1 이상이면 `(일 + skipOffset) % skipEvery == 0` 인 평일을 휴무로 비워,
+  /// 직원마다 출근일수가 조금씩 다르게 보이게 합니다. [minuteShift] 는 출근 시각 차이입니다.
   void _seedAttendanceMonth(
     String employee,
     int year,
     int month,
     DateTime today, {
-    int skipModulus = 11,
-    int skipResidue = 5,
+    int skipEvery = 11,
+    int skipOffset = 0,
     bool extraSaturday = true,
     int minuteShift = 0,
   }) {
@@ -947,8 +975,7 @@ class AppState extends ChangeNotifier {
       if (day.weekday == DateTime.saturday || day.weekday == DateTime.sunday) {
         continue;
       }
-      if (slot % skipModulus == skipResidue) {
-        slot++;
+      if (skipEvery > 0 && (dayNumber + skipOffset) % skipEvery == 0) {
         continue;
       }
       final int index = slot % checkInMinutes.length;
@@ -4748,13 +4775,20 @@ class _AdminAttendanceTabState extends State<AdminAttendanceTab> {
                   ],
                 ),
                 const SizedBox(height: 8),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(999),
-                  child: LinearProgressIndicator(
-                    value: ratio,
-                    minHeight: 5,
-                    backgroundColor: theme.colorScheme.surfaceContainerHighest,
-                    color: kAttendanceColor,
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 220),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: ratio,
+                        minHeight: 5,
+                        backgroundColor:
+                            theme.colorScheme.surfaceContainerHighest,
+                        color: kAttendanceColor,
+                      ),
+                    ),
                   ),
                 ),
               ],
