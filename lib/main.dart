@@ -1833,10 +1833,14 @@ class AuthGate extends StatelessWidget {
     if (account == null) return const AuthScreen();
 
     // 계정이 바뀌면 셸 상태(선택 탭 · 모드)를 새로 시작합니다.
+    //
+    // 직원/관리자 전환은 **데모 사업자 계정에서만** 엽니다.
+    // 데모 직원(김민수)이든 실제 가입한 직원이든 직원 계정에는 관리자 화면으로
+    // 넘어갈 길이 없어야 하므로, 역할까지 함께 봅니다.
     return RootShell(
       key: ValueKey<String>(account.id),
       initialMode: account.role.isOwner ? AppMode.admin : AppMode.employee,
-      allowModeSwitch: account.isDemo,
+      allowModeSwitch: account.isDemo && account.role.isOwner,
     );
   }
 }
@@ -1851,7 +1855,7 @@ class RootShell extends StatefulWidget {
   /// 로그인한 계정 역할에 맞는 첫 화면 모드
   final AppMode initialMode;
 
-  /// 직원/관리자 화면을 오갈 수 있는지 (데모 체험 계정만 true)
+  /// 직원/관리자 화면을 오갈 수 있는지 (데모 사업자 계정만 true)
   final bool allowModeSwitch;
 
   @override
@@ -4169,7 +4173,8 @@ class EmployeeLogTab extends StatelessWidget {
           const EmptyState(
             icon: Icons.apartment_outlined,
             title: '진행 중인 현장이 없습니다',
-            message: '관리자 모드 → 프로젝트에서 현장을 먼저 만들어 주세요.',
+            // 직원 화면에서는 관리자 모드로 갈 수 없으므로 사업자에게 요청할 일로 안내합니다.
+            message: '사업자가 프로젝트에서 현장을 만들면 여기에 나타납니다.',
           ),
         for (final Project project in projects)
           Padding(

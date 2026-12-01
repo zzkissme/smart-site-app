@@ -99,6 +99,51 @@ void main() {
     expect(find.text('박신입'), findsOneWidget);
   });
 
+  testWidgets('직원 데모로 둘러보면 관리자 전환 메뉴 없이 직원 화면만 뜬다',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 1000);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    // 로그인 화면의 데모 버튼은 `김민수 · 직원`
+    await _tap(tester, find.byKey(const Key('demo-employee')));
+
+    // 직원 화면만 열리고, 역할 안내 바가 전환 탭 자리에 나옵니다.
+    expect(find.text('직원 계정 · 직원 화면'), findsOneWidget);
+    expect(find.textContaining('김민수님, 안녕하세요'), findsOneWidget);
+
+    // 관리자 전환 탭은 어디에도 없습니다.
+    expect(find.text('관리자 모드'), findsNothing);
+    expect(find.text('직원 모드'), findsNothing);
+    expect(find.text('대시보드'), findsNothing);
+    expect(find.text('프로젝트'), findsNothing);
+
+    // 직원 탭은 그대로 동작합니다.
+    await _tap(tester, find.text('현장 일지'));
+    expect(find.text('진행 중인 현장'), findsOneWidget);
+    expect(find.text('관리자 모드'), findsNothing);
+  });
+
+  testWidgets('관리자 데모는 기존처럼 직원/관리자 전환 탭을 쓸 수 있다',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(400, 1000);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    await _tap(tester, find.byKey(const Key('demo-owner')));
+
+    // 관리자 화면이 기본으로 열리고, 데모이므로 전환 탭이 유지됩니다.
+    expect(find.text('관리자 모드'), findsOneWidget);
+    expect(find.text('직원 모드'), findsOneWidget);
+    expect(find.text('대시보드'), findsWidgets);
+  });
+
   testWidgets('없는 업체 코드로는 직원 가입이 되지 않는다', (WidgetTester tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(400, 1000);
