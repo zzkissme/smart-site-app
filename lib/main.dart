@@ -487,6 +487,22 @@ List<SitePhoto> mergeStoredPhotos(
   return merged;
 }
 
+/// 사진 설명(캡션) 만들기 — 파일 이름에서 확장자를 떼고 24자로 줄입니다.
+///
+/// 웹(image_picker_for_web)은 maxWidth/quality 로 줄일 때 파일 이름에
+/// `scaled_` 를 붙여 주므로, 그 접두어는 떼어 내 이름만 남깁니다.
+/// 이름을 읽을 수 없으면 "현장 사진 N".
+String photoCaptionFromFileName(String fileName, int index) {
+  final String base = fileName.split('/').last.split('\\').last.trim();
+  final int dot = base.lastIndexOf('.');
+  String name = (dot > 0 ? base.substring(0, dot) : base).trim();
+  if (name.toLowerCase().startsWith('scaled_')) {
+    name = name.substring('scaled_'.length).trim();
+  }
+  if (name.isEmpty) return '현장 사진 $index';
+  return name.length > 24 ? name.substring(0, 24) : name;
+}
+
 /// Firestore `daily_logs/{logId}` 문서에 쓰는 필드 — 사진은 메타데이터만 담습니다.
 /// (사진 데이터는 `daily_logs/{logId}/photos/{photoId}` 문서 각각에 들어갑니다)
 Map<String, dynamic> siteLogDocumentData(SiteLog log) => <String, dynamic>{
@@ -5778,13 +5794,8 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
   }
 
   /// 사진 설명 — 파일 이름에서 확장자를 뗀 값, 없으면 "현장 사진 N"
-  String _photoCaption(String fileName, int index) {
-    final String base = fileName.split('/').last.split('\\').last;
-    final int dot = base.lastIndexOf('.');
-    final String name = (dot > 0 ? base.substring(0, dot) : base).trim();
-    if (name.isEmpty) return '현장 사진 $index';
-    return name.length > 24 ? name.substring(0, 24) : name;
-  }
+  String _photoCaption(String fileName, int index) =>
+      photoCaptionFromFileName(fileName, index);
 
   /// 첨부한 사진 미리보기 — 탭하면 크게 봅니다.
   void _showPhotoPreview(SitePhoto photo) {

@@ -233,6 +233,22 @@ void main() {
     });
   });
 
+  group('사진 설명(캡션)', () {
+    test('파일 이름에서 확장자를 떼고, 웹의 scaled_ 접두어도 벗긴다', () {
+      expect(photoCaptionFromFileName('기초_철근.jpg', 1), '기초_철근');
+      expect(photoCaptionFromFileName('scaled_test-photo-20261201.jpg', 1),
+          'test-photo-20261201');
+      expect(photoCaptionFromFileName('C:\\photos\\현장.png', 2), '현장');
+      expect(photoCaptionFromFileName('', 3), '현장 사진 3');
+      expect(photoCaptionFromFileName('scaled_.jpg', 4), '현장 사진 4');
+      // 너무 긴 이름은 24자로 줄입니다.
+      expect(
+        photoCaptionFromFileName('0123456789012345678901234567890.jpg', 1).length,
+        24,
+      );
+    });
+  });
+
   group('사진 합치기', () {
     test('서브컬렉션에서 읽은 실제 사진을 메타데이터에 합친다', () {
       final Uint8List jpeg = compressPhotoToJpeg(kTinyPng);
