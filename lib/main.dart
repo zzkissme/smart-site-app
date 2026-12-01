@@ -30,6 +30,9 @@
 //      실제 연결 지점은 [8]번 섹션의 주석 두 곳([image_picker 연결 지점])에 표시했습니다.
 //    - 직원 출근에는 현장 선택이 없습니다. 현장별 인력은 프로젝트의 '배정 인원'
 //      (Project.assignedEmployeeNames)으로 관리하고, 현장 일지의 투입 인원 기본값이 됩니다.
+//    - 출근은 하루 한 번만 등록합니다. (퇴근 기록은 두지 않습니다)
+//      월간 달력에서 다른 날짜를 눌러 빠진 날의 출근도 등록할 수 있습니다.
+//      과거 날짜는 09:00 출근으로 채웁니다.
 //    - 날짜 선택기(showDatePicker)는 기본이 영어입니다. 한국어로 바꾸려면
 //      pubspec.yaml 에 flutter_localizations 를 추가하고 MaterialApp 에
 //      localizationsDelegates / supportedLocales(locale: Locale('ko')) 를 지정하세요.
@@ -49,10 +52,15 @@ void main() {
 /// 앱 전체의 기준 색. 현장 앱답게 차분한 딥블루를 씁니다.
 const Color kSeedColor = Color(0xFF14539A);
 
-/// 출퇴근 상태 색 — 달력 점·배지에서 같은 의미로 씁니다.
-/// (근무중 = 초록, 퇴근 완료 = 파랑 : StatusPill 과 같은 규칙)
-const Color kWorkingColor = Color(0xFF1E9E6A);
-const Color kCheckedOutColor = Color(0xFF2C7BE5);
+/// 출근 상태 색 — 달력 점·배지에서 같은 의미로 씁니다.
+/// (출근 완료 = 초록 : StatusPill 과 같은 규칙)
+const Color kAttendanceColor = Color(0xFF1E9E6A);
+
+/// 보조 강조색 — 출근이 관리자 화면에 반영된 상태를 나타낼 때 씁니다.
+const Color kReflectedColor = Color(0xFF2C7BE5);
+
+/// 과거 날짜에 출근을 등록할 때 채우는 기본 출근 시각 (09:00)
+const Duration kDefaultCheckInOffset = Duration(hours: 9);
 
 /// 현장 사진 샘플 썸네일에 쓰는 그라데이션 팔레트 (실제 사진 대신 쓰는 임시 표현)
 const List<List<Color>> kPhotoPalettes = <List<Color>>[
@@ -236,8 +244,9 @@ class Project {
   }
 }
 
-/// 출퇴근 기록 한 건 (퇴근 전이면 checkOut == null)
+/// 출근 기록 한 건.
 ///
+/// 직원은 하루에 한 번 '출근'만 등록합니다. (퇴근 기록은 두지 않습니다)
 /// 직원은 출근할 때 현장을 고르지 않습니다. 근무 현장과 투입 인원은
 /// 프로젝트 배정(Project.assignedEmployeeNames)과 현장 일지에서 관리합니다.
 class AttendanceRecord {
@@ -245,26 +254,11 @@ class AttendanceRecord {
     required this.id,
     required this.employeeName,
     required this.checkIn,
-    this.checkOut,
   });
 
   final String id;
   final String employeeName;
   final DateTime checkIn;
-  final DateTime? checkOut;
-
-  bool get isWorking => checkOut == null;
-
-  Duration get workedDuration => (checkOut ?? DateTime.now()).difference(checkIn);
-
-  AttendanceRecord withCheckOut(DateTime time) {
-    return AttendanceRecord(
-      id: id,
-      employeeName: employeeName,
-      checkIn: checkIn,
-      checkOut: time,
-    );
-  }
 }
 
 /// 현장 사진 한 장.
@@ -393,11 +387,8 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// 오늘 출근해서 아직 퇴근하지 않은 직원인지 (직원 선택 칩의 '출근중' 배지)
-  bool isWorkingToday(String employee) {
-    final AttendanceRecord? record = todayRecordFor(employee);
-    return record != null && record.checkOut == null;
-  }
+  /// 오늘 출근을 등록한 직원인지 (직원 선택 칩의 '출근' 배지)
+  bool checkedInToday(String employee) => todayRecordFor(employee) != null;
 
   /// 특정 날짜의 이 직원 출근 기록 (달력에서 날짜별로 조회할 때 사용)
   AttendanceRecord? recordForDay(String employee, DateTime day) {
@@ -455,28 +446,26 @@ class AppState extends ChangeNotifier {
 
   // ── 변경 동작 ───────────────────────────────────────────────────────────────
 
-  /// 출근 처리 — 현장을 고르지 않고 시각만 기록합니다.
-  void checkIn({String employee = currentEmployee}) {
+  /// 출근 등록 — 날짜를 지정하면 그 날짜의 출근으로 기록합니다.
+  /// 오늘은 현재 시각, 과거 날짜는 [kDefaultCheckInOffset](09:00)으로 채웁니다.
+  /// 이미 기록이 있거나 아직 오지 않은 날짜면 아무것도 하지 않고 false 를 돌려줍니다.
+  bool checkIn({String employee = currentEmployee, DateTime? day}) {
+    final DateTime today = dayOf(DateTime.now());
+    final DateTime target = dayOf(day ?? today);
+    if (target.isAfter(today)) return false;
+    if (recordForDay(employee, target) != null) return false;
+
     attendance.add(
       AttendanceRecord(
         id: _nextId('att'),
         employeeName: employee,
-        checkIn: DateTime.now(),
+        checkIn: isSameDay(target, today)
+            ? DateTime.now()
+            : target.add(kDefaultCheckInOffset),
       ),
     );
     notifyListeners();
-  }
-
-  /// 퇴근 처리 — 오늘 퇴근하지 않은 기록을 찾아 시각을 채웁니다.
-  void checkOut({String employee = currentEmployee}) {
-    final DateTime now = DateTime.now();
-    final int index = attendance.indexWhere((AttendanceRecord r) =>
-        r.employeeName == employee &&
-        isSameDay(r.checkIn, now) &&
-        r.checkOut == null);
-    if (index == -1) return;
-    attendance[index] = attendance[index].withCheckOut(now);
-    notifyListeners();
+    return true;
   }
 
   /// 현장 일지 저장 — 저장 즉시 관리자 대시보드에도 반영됩니다.
@@ -733,12 +722,10 @@ class AppState extends ChangeNotifier {
     _seedAttendanceMonth(today.year, today.month, today);
   }
 
-  /// 한 달치 출근 기록 — 평일 위주로 채우고, 두 번째 토요일만 반나절 근무합니다.
+  /// 한 달치 출근 기록 — 평일 위주로 채우고, 두 번째 토요일도 출근합니다.
   /// 한 달에 한두 번은 휴무(기록 없음)로 비워 실제 기록처럼 보이게 합니다.
   void _seedAttendanceMonth(int year, int month, DateTime today) {
     const List<int> checkInMinutes = <int>[2, 15, 0, 8, 22, 5, 18, 11];
-    const List<int> checkOutHours = <int>[17, 16, 18, 17, 16, 17, 18, 17];
-    const List<int> checkOutMinutes = <int>[20, 45, 5, 30, 50, 10, 40, 15];
 
     final DateTime firstDay = DateTime(year, month, 1);
     final int lastDay = DateTime(year, month + 1, 0).day;
@@ -760,18 +747,12 @@ class AppState extends ChangeNotifier {
           id: 'att-h${twoDigits(month)}${twoDigits(dayNumber)}',
           employeeName: currentEmployee,
           checkIn: day.add(Duration(hours: 8, minutes: checkInMinutes[index])),
-          checkOut: day.add(
-            Duration(
-              hours: checkOutHours[index],
-              minutes: checkOutMinutes[index],
-            ),
-          ),
         ),
       );
       slot++;
     }
 
-    // 두 번째 토요일은 반나절 근무 (주말 기록도 달력에 보이도록)
+    // 두 번째 토요일도 출근 (주말 기록도 달력에 보이도록)
     DateTime saturday = firstDay;
     while (saturday.weekday != DateTime.saturday) {
       saturday = saturday.add(const Duration(days: 1));
@@ -783,7 +764,6 @@ class AppState extends ChangeNotifier {
           id: 'att-h${twoDigits(month)}${twoDigits(saturday.day)}',
           employeeName: currentEmployee,
           checkIn: saturday.add(const Duration(hours: 8, minutes: 30)),
-          checkOut: saturday.add(const Duration(hours: 13)),
         ),
       );
     }
@@ -906,7 +886,7 @@ class SectionHeader extends StatelessWidget {
   }
 }
 
-/// 상태 배지 (진행중 / 완료 / 근무중 ...)
+/// 상태 배지 (진행중 / 완료 / 출근 ...)
 class StatusPill extends StatelessWidget {
   const StatusPill({
     super.key,
@@ -1203,14 +1183,7 @@ String formatDate(DateTime date) =>
 String formatKoreanDate(DateTime date) => '${date.year}년 ${date.month}월 ${date.day}일 '
     '(${_kWeekdays[date.weekday - 1]})';
 
-/// 8시간 12분
-String formatDuration(Duration duration) {
-  final int hours = duration.inHours;
-  final int minutes = duration.inMinutes.remainder(60);
-  if (hours <= 0) return '$minutes분';
-  return '$hours시간 ${twoDigits(minutes)}분';
-}
-
+/// 같은 날짜인지 비교
 bool isSameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
 
@@ -1481,13 +1454,13 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
     final AttendanceRecord? selectedRecord =
         state.recordForDay(AppState.currentEmployee, _selectedDay);
 
-    final bool canCheckIn = todayRecord == null;
-    final bool canCheckOut = todayRecord != null && todayRecord.checkOut == null;
+    final DateTime today = dayOf(now);
+    final bool isSelectedFuture = _selectedDay.isAfter(today);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       children: <Widget>[
-        // ── 히어로 카드: 오늘 날짜 · 직원명 · 출퇴근 상태 · 버튼 ──────────
+        // ── 히어로 카드: 오늘 날짜 · 직원명 · 출근 상태 · 출근 버튼 ──────
         // 직원은 출근할 때 현장을 고르지 않습니다.
         // 날짜·이름·상태·버튼만 한 카드에 깔끔하게 놓습니다.
         Container(
@@ -1541,115 +1514,67 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
                 ),
               ),
               const SizedBox(height: 18),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: _TimeBlock(
-                      label: '출근',
-                      time: todayRecord == null
-                          ? '--:--'
-                          : formatTime(todayRecord.checkIn),
-                      icon: Icons.login_rounded,
-                      active: todayRecord != null,
-                      color: kWorkingColor,
-                      onDark: true,
-                    ),
-                  ),
-                  Container(
-                    width: 1,
-                    height: 46,
-                    color: Colors.white.withAlpha(46),
-                  ),
-                  Expanded(
-                    child: _TimeBlock(
-                      label: '퇴근',
-                      time: todayRecord?.checkOut == null
-                          ? '--:--'
-                          : formatTime(todayRecord!.checkOut!),
-                      icon: Icons.logout_rounded,
-                      active: todayRecord?.checkOut != null,
-                      color: kCheckedOutColor,
-                      onDark: true,
-                    ),
-                  ),
-                ],
+              _TimeBlock(
+                label: '출근',
+                time: todayRecord == null
+                    ? '--:--'
+                    : formatTime(todayRecord.checkIn),
+                icon: Icons.login_rounded,
+                active: todayRecord != null,
+                color: kAttendanceColor,
+                onDark: true,
               ),
               const SizedBox(height: 18),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: canCheckIn
-                          ? () {
-                              state.checkIn();
-                              _focusToday();
-                              _showSnack(
-                                  '출근 처리되었습니다 · ${formatTime(DateTime.now())}');
-                            }
-                          : null,
-                      icon: const Icon(Icons.fingerprint, size: 20),
-                      label: const Text('출근하기'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(50),
-                        backgroundColor: Colors.white,
-                        foregroundColor: const Color(0xFF14406F),
-                        disabledBackgroundColor: Colors.white.withAlpha(38),
-                        disabledForegroundColor: Colors.white54,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                    ),
+              FilledButton.icon(
+                onPressed: todayRecord == null
+                    ? () {
+                        final bool registered = state.checkIn();
+                        if (!registered) return;
+                        _focusToday();
+                        _showSnack(
+                            '출근이 등록되었습니다 · ${formatTime(DateTime.now())}');
+                      }
+                    : null,
+                icon: Icon(
+                  todayRecord == null
+                      ? Icons.fingerprint
+                      : Icons.check_circle_rounded,
+                  size: 20,
+                ),
+                label: Text(todayRecord == null ? '출근하기' : '출근 완료'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size.fromHeight(52),
+                  backgroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF14406F),
+                  disabledBackgroundColor: Colors.white.withAlpha(38),
+                  disabledForegroundColor: Colors.white70,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton.icon(
-                      onPressed: canCheckOut
-                          ? () {
-                              state.checkOut();
-                              _focusToday();
-                              _showSnack(
-                                  '퇴근 처리되었습니다 · ${formatTime(DateTime.now())}');
-                            }
-                          : null,
-                      icon: const Icon(Icons.logout_rounded, size: 20),
-                      label: const Text('퇴근하기'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(50),
-                        backgroundColor: Colors.white.withAlpha(36),
-                        foregroundColor: Colors.white,
-                        disabledBackgroundColor: Colors.white.withAlpha(18),
-                        disabledForegroundColor: Colors.white38,
-                        side: BorderSide(color: Colors.white.withAlpha(90)),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ],
           ),
         ),
         const SizedBox(height: 12),
 
-        // ── 오늘의 출퇴근 타임라인 ────────────────────────────────────────
+        // ── 오늘의 출근 현황 ──────────────────────────────────────────────
         AppCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               SectionHeader(
-                title: '오늘의 출퇴근 타임라인',
+                title: '오늘의 출근 현황',
                 subtitle: todayRecord == null
                     ? '출근 버튼을 누르면 시각이 기록됩니다'
-                    : '실시간으로 갱신됩니다',
-                trailing: todayRecord != null && todayRecord.checkOut != null
-                    ? StatusPill(
-                        label: formatDuration(todayRecord.workedDuration),
-                        color: kCheckedOutColor,
-                      )
-                    : null,
+                    : '관리자 대시보드에도 바로 반영됩니다',
+                trailing: todayRecord == null
+                    ? null
+                    : const StatusPill(
+                        label: '출근 완료',
+                        color: kAttendanceColor,
+                        icon: Icons.check_circle_rounded,
+                      ),
               ),
               const SizedBox(height: 16),
               TimelineRow(
@@ -1659,27 +1584,16 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
                     ? '아직 출근하지 않았습니다'
                     : '${formatTime(todayRecord.checkIn)} · 출근 완료',
                 done: todayRecord != null,
-                color: kWorkingColor,
+                color: kAttendanceColor,
               ),
               TimelineRow(
-                icon: Icons.handyman_rounded,
-                title: '근무',
+                icon: Icons.fact_check_rounded,
+                title: '등록 반영',
                 detail: todayRecord == null
-                    ? '출근 후 자동으로 시작됩니다'
-                    : todayRecord.checkOut == null
-                        ? '근무 중 · ${formatDuration(todayRecord.workedDuration)} 경과'
-                        : '총 ${formatDuration(todayRecord.workedDuration)} 근무',
+                    ? '출근하면 근무일과 대시보드에 자동으로 반영됩니다'
+                    : '출근 기록이 달력과 관리자 대시보드에 반영되었습니다',
                 done: todayRecord != null,
-                color: const Color(0xFFD98A1C),
-              ),
-              TimelineRow(
-                icon: Icons.logout_rounded,
-                title: '퇴근',
-                detail: todayRecord?.checkOut == null
-                    ? '아직 퇴근하지 않았습니다'
-                    : '${formatTime(todayRecord!.checkOut!)} · 퇴근 완료',
-                done: todayRecord?.checkOut != null,
-                color: kCheckedOutColor,
+                color: kReflectedColor,
                 isLast: true,
               ),
             ],
@@ -1719,37 +1633,36 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
         AttendanceDayDetail(
           day: _selectedDay,
           record: selectedRecord,
+          onCheckIn: isSelectedFuture ? null : () => _registerDay(state),
         ),
       ],
     );
   }
 
-  /// 히어로 카드 문구 — 현장 이름 없이 출퇴근 상태만 말합니다.
+  /// 달력에서 선택한 날짜로 출근을 등록합니다. (과거 빠진 날 포함)
+  void _registerDay(AppState state) {
+    final String label = formatKoreanDate(_selectedDay);
+    final bool registered = state.checkIn(day: _selectedDay);
+    if (!registered) {
+      _showSnack('이미 출근이 등록된 날짜입니다.');
+      return;
+    }
+    _showSnack('$label 출근이 등록되었습니다.');
+  }
+
+  /// 히어로 카드 문구 — 현장 이름 없이 오늘의 출근 상태만 말합니다.
   String _heroMessage(AttendanceRecord? record) {
     if (record == null) {
-      return '오늘은 아직 출근 전이에요. 아래 버튼을 눌러 출근을 기록하세요.';
+      return '오늘은 아직 출근 전이에요. 아래 버튼을 눌러 출근을 등록하세요.';
     }
-    if (record.checkOut == null) {
-      return '출근 ${formatTime(record.checkIn)} · 지금까지 '
-          '${formatDuration(record.workedDuration)} 근무했어요.';
-    }
-    return '오늘 근무 완료 · 총 ${formatDuration(record.workedDuration)} 수고하셨습니다.';
+    return '출근 ${formatTime(record.checkIn)}에 등록되었습니다. 오늘도 안전하게 작업하세요.';
   }
 
   /// 히어로 카드 오른쪽 상태 배지 (어두운 배경용)
   Widget _heroStatusBadge(AttendanceRecord? record) {
-    final String label;
-    final IconData icon;
-    if (record == null) {
-      label = '출근 전';
-      icon = Icons.schedule_rounded;
-    } else if (record.checkOut == null) {
-      label = '근무중 · ${formatTime(record.checkIn)}';
-      icon = Icons.play_circle_fill_rounded;
-    } else {
-      label = '퇴근 완료 · ${formatTime(record.checkOut!)}';
-      icon = Icons.check_circle_rounded;
-    }
+    final String label = record == null ? '출근 전' : '출근 완료';
+    final IconData icon =
+        record == null ? Icons.schedule_rounded : Icons.check_circle_rounded;
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -1933,24 +1846,24 @@ class MonthlyAttendanceCalendar extends StatelessWidget {
   /// 날짜 한 칸 — 오늘은 채운 원, 선택된 날은 테두리+배경, 기록은 아래 점으로
   Widget _buildDayCell(ThemeData theme, DateTime day) {
     final AttendanceRecord? record = recordOf(day);
-    final bool isToday = isSameDay(day, dayOf(DateTime.now()));
+    final DateTime today = dayOf(DateTime.now());
+    final bool isToday = isSameDay(day, today);
     final bool isSelected = isSameDay(day, selectedDay);
+    final bool isFuture = day.isAfter(today);
     final bool isSunday = day.weekday == DateTime.sunday;
     final bool isSaturday = day.weekday == DateTime.saturday;
 
     final Color numberColor = isToday
         ? Colors.white
-        : isSunday
-            ? _sundayColor
-            : isSaturday
-                ? _saturdayColor
-                : theme.colorScheme.onSurface;
+        : isFuture
+            ? theme.colorScheme.outline
+            : isSunday
+                ? _sundayColor
+                : isSaturday
+                    ? _saturdayColor
+                    : theme.colorScheme.onSurface;
 
-    final String statusLabel = record == null
-        ? '출근 기록 없음'
-        : record.checkOut == null
-            ? '근무중'
-            : '퇴근 완료';
+    final String statusLabel = record == null ? '출근 기록 없음' : '출근 완료';
 
     return Semantics(
       button: true,
@@ -2008,8 +1921,8 @@ class MonthlyAttendanceCalendar extends StatelessWidget {
     return Container(
       width: 5,
       height: 5,
-      decoration: BoxDecoration(
-        color: record.checkOut == null ? kWorkingColor : kCheckedOutColor,
+      decoration: const BoxDecoration(
+        color: kAttendanceColor,
         shape: BoxShape.circle,
       ),
     );
@@ -2038,9 +1951,7 @@ class MonthlyAttendanceCalendar extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.center,
       children: <Widget>[
-        item(kWorkingColor, '근무중'),
-        const SizedBox(width: 13),
-        item(kCheckedOutColor, '퇴근 완료'),
+        item(kAttendanceColor, '출근 완료'),
         const SizedBox(width: 13),
         item(theme.colorScheme.primary, '오늘'),
       ],
@@ -2049,41 +1960,105 @@ class MonthlyAttendanceCalendar extends StatelessWidget {
 }
 
 /// 선택한 날짜의 출근 상세 카드 (달력 아래)
-/// 현장 이름·주소 대신 출근 시각·퇴근 시각·총 근무시간·상태만 보여 줍니다.
+///
+/// 기록이 있는 날은 출근 시각을, 기록이 없는 오늘·지난 날은 그 날짜로 출근을
+/// 등록하는 버튼을 보여 줍니다. (미래 날짜는 등록할 수 없습니다)
 class AttendanceDayDetail extends StatelessWidget {
   const AttendanceDayDetail({
     super.key,
     required this.day,
     this.record,
+    this.onCheckIn,
   });
 
   final DateTime day;
   final AttendanceRecord? record;
 
+  /// 선택한 날짜로 출근을 등록합니다. (미래 날짜면 null)
+  final VoidCallback? onCheckIn;
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final DateTime today = dayOf(DateTime.now());
+    final bool isToday = isSameDay(day, today);
+    final bool isFuture = day.isAfter(today);
     final AttendanceRecord? record = this.record;
 
+    // 이 날짜로 아직 출근 등록이 없으면 달력에서 고른 그 날짜로 바로 등록할 수 있게 합니다.
     if (record == null) {
-      final bool isToday = isSameDay(day, dayOf(DateTime.now()));
-      return EmptyState(
-        icon: Icons.event_busy_rounded,
-        title: '선택한 날짜에는 출근 기록이 없습니다',
-        message: isToday
-            ? '${formatKoreanDate(day)}\n출근하기 버튼을 누르면 오늘 기록이 이곳에 표시됩니다.'
-            : '${formatKoreanDate(day)}\n다른 날짜를 눌러 출근 기록을 확인해 보세요.',
+      if (isFuture) {
+        return EmptyState(
+          icon: Icons.event_busy_rounded,
+          title: '아직 오지 않은 날짜입니다',
+          message: '${formatKoreanDate(day)}\n오늘까지만 출근을 등록할 수 있습니다.',
+        );
+      }
+
+      return AppCard(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    friendlyDateLabel(day),
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                const StatusPill(
+                  label: '출근 전',
+                  color: Color(0xFF8A94A6),
+                  icon: Icons.schedule_rounded,
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              isToday
+                  ? '오늘은 아직 출근 기록이 없습니다. 아래 버튼으로 출근을 등록하세요.'
+                  : '이 날은 출근 기록이 없습니다. 빠진 출근을 지금 등록할 수 있습니다.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: onCheckIn,
+              icon: const Icon(Icons.fingerprint, size: 20),
+              label: Text(isToday ? '출근하기' : '출근 등록하기'),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+            if (!isToday) ...<Widget>[
+              const SizedBox(height: 10),
+              InfoLine(
+                icon: Icons.info_outline_rounded,
+                text: '지난 날짜는 출근 시각 '
+                    '${formatTime(day.add(kDefaultCheckInOffset))}으로 등록됩니다.',
+              ),
+            ],
+          ],
+        ),
       );
     }
 
-    final bool isWorking = record.checkOut == null;
-
+    // 출근 기록이 있는 날 — 출근 시각과 등록 상태만 보여 줍니다.
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Expanded(
                 child: Text(
@@ -2095,89 +2070,49 @@ class AttendanceDayDetail extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              if (isWorking)
-                const StatusPill(
-                  label: '근무중',
-                  color: kWorkingColor,
-                  icon: Icons.play_circle_fill_rounded,
-                )
-              else
-                const StatusPill(
-                  label: '퇴근 완료',
-                  color: kCheckedOutColor,
-                  icon: Icons.check_circle_rounded,
-                ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _TimeBlock(
-                  label: '출근',
-                  time: formatTime(record.checkIn),
-                  icon: Icons.login_rounded,
-                  active: true,
-                  color: kWorkingColor,
-                ),
-              ),
-              Container(
-                width: 1,
-                height: 46,
-                color: theme.colorScheme.outlineVariant,
-              ),
-              Expanded(
-                child: _TimeBlock(
-                  label: '퇴근',
-                  time: record.checkOut == null
-                      ? '--:--'
-                      : formatTime(record.checkOut!),
-                  icon: Icons.logout_rounded,
-                  active: record.checkOut != null,
-                  color: kCheckedOutColor,
-                ),
+              const StatusPill(
+                label: '출근 완료',
+                color: kAttendanceColor,
+                icon: Icons.check_circle_rounded,
               ),
             ],
           ),
           const SizedBox(height: 14),
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
               color: theme.colorScheme.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(
               children: <Widget>[
-                Icon(
-                  Icons.timer_outlined,
-                  size: 16,
-                  color: theme.colorScheme.onSurfaceVariant,
+                const Icon(
+                  Icons.login_rounded,
+                  size: 18,
+                  color: kAttendanceColor,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 8),
                 Text(
-                  '총 근무시간',
+                  '출근 시각',
                   style: theme.textTheme.bodySmall
                       ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                 ),
                 const Spacer(),
                 Text(
-                  formatDuration(record.workedDuration),
-                  style: theme.textTheme.bodyMedium?.copyWith(
+                  formatTime(record.checkIn),
+                  style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w800,
-                    color:
-                        isWorking ? kWorkingColor : theme.colorScheme.onSurface,
+                    letterSpacing: -0.3,
                   ),
                 ),
               ],
             ),
           ),
-          if (isWorking) ...<Widget>[
-            const SizedBox(height: 10),
-            InfoLine(
-              icon: Icons.info_outline_rounded,
-              text: '아직 퇴근하지 않았습니다. 퇴근하면 총 근무시간이 마감됩니다.',
-            ),
-          ],
+          const SizedBox(height: 10),
+          const InfoLine(
+            icon: Icons.fact_check_outlined,
+            text: '출근이 등록된 날입니다. 달력과 관리자 대시보드에 반영되어 있습니다.',
+          ),
         ],
       ),
     );
@@ -2240,7 +2175,7 @@ class ProjectDropdown extends StatelessWidget {
   }
 }
 
-/// 출근/퇴근 시각 블록
+/// 출근 시각 블록
 /// [onDark] 를 켜면 어두운 히어로 카드 위에서도 잘 보이는 색을 씁니다.
 class _TimeBlock extends StatelessWidget {
   const _TimeBlock({
@@ -2758,7 +2693,7 @@ class _EmployeeLogTabState extends State<EmployeeLogTab> {
                     _EmployeeSelectChip(
                       employee: employee,
                       selected: _workerNames.contains(employee.name),
-                      working: state.isWorkingToday(employee.name),
+                      working: state.checkedInToday(employee.name),
                       onTap: () => _toggleWorker(employee.name),
                     ),
                 ],
@@ -3155,7 +3090,7 @@ class _EmployeeLogTabState extends State<EmployeeLogTab> {
 }
 
 /// 회사 직원 선택 칩 — 누르면 투입 인원에 들어가고, 다시 누르면 빠집니다.
-/// 오늘 출근해서 근무 중인 직원은 '출근중' 점으로 구분합니다.
+/// 오늘 출근을 등록한 직원은 '출근' 점으로 구분합니다.
 class _EmployeeSelectChip extends StatelessWidget {
   const _EmployeeSelectChip({
     required this.employee,
@@ -3200,17 +3135,17 @@ class _EmployeeSelectChip extends StatelessWidget {
               width: 5,
               height: 5,
               decoration: const BoxDecoration(
-                color: kWorkingColor,
+                color: kAttendanceColor,
                 shape: BoxShape.circle,
               ),
             ),
             const SizedBox(width: 3),
             const Text(
-              '출근중',
+              '출근',
               style: TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
-                color: kWorkingColor,
+                color: kAttendanceColor,
               ),
             ),
           ],
@@ -3468,7 +3403,7 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     );
   }
 
-  /// 오늘 직원별 출근 한 줄 — 현장명 없이 출퇴근 상태와 시각만 보여 줍니다.
+  /// 오늘 직원별 출근 한 줄 — 현장명 없이 출근 시각과 상태만 보여 줍니다.
   Widget _buildAttendanceTile(
       BuildContext context, AppState state, Employee employee) {
     final ThemeData theme = Theme.of(context);
@@ -3479,19 +3414,11 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     if (record == null) {
       detail = '오늘 출근 기록 없음';
       chip = const StatusPill(label: '미출근', color: Color(0xFF8A94A6));
-    } else if (record.checkOut == null) {
-      detail = '출근 ${formatTime(record.checkIn)} · 근무 중';
-      chip = const StatusPill(
-        label: '근무중',
-        color: kWorkingColor,
-        icon: Icons.play_circle_fill_rounded,
-      );
     } else {
-      detail = '출근 ${formatTime(record.checkIn)} · '
-          '퇴근 ${formatTime(record.checkOut!)}';
+      detail = '출근 ${formatTime(record.checkIn)} 등록';
       chip = const StatusPill(
-        label: '퇴근 완료',
-        color: kCheckedOutColor,
+        label: '출근',
+        color: kAttendanceColor,
         icon: Icons.check_circle_rounded,
       );
     }
@@ -4408,7 +4335,7 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
                         selected:
                             assigned.contains(state.employees[i].name),
                         working:
-                            state.isWorkingToday(state.employees[i].name),
+                            state.checkedInToday(state.employees[i].name),
                         onTap: () => setState(
                           () => state.toggleProjectMember(
                             project.id,
@@ -4503,9 +4430,9 @@ class _EmployeePickRow extends StatelessWidget {
             ),
             if (working)
               const StatusPill(
-                label: '출근중',
-                color: kWorkingColor,
-                icon: Icons.play_circle_fill_rounded,
+                label: '출근',
+                color: kAttendanceColor,
+                icon: Icons.check_circle_rounded,
               ),
           ],
         ),
