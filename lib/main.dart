@@ -17,8 +17,9 @@
 //    [7] 직원 모드 1 — 출근 체크
 //    [8] 직원 모드 2 — 현장 일지
 //    [9] 관리자 모드 1 — 대시보드
-//   [10] 관리자 모드 2 — 프로젝트 관리
-//   [11] 프로젝트 생성 다이얼로그
+//   [10] 관리자 모드 2 — 직원 출근 (직원별 월별 출근일수)
+//   [11] 관리자 모드 3 — 프로젝트 관리
+//   [12] 프로젝트 생성 다이얼로그
 //
 //  ▶ 지금 단계의 특징
 //    - 추가 패키지 없이 material.dart 만 사용합니다.
@@ -36,6 +37,9 @@
 //      채우고, 아직 오지 않은 날짜는 등록할 수 없다고 안내합니다.
 //    - 현장 일지는 [현장 목록] → [일지 작성] 두 화면입니다. 목록에서 현장을
 //      누르면 그 현장의 일지 작성 화면으로 들어가고, 상단 뒤로가기로 돌아옵니다.
+//    - 관리자 모드는 [대시보드] · [직원 출근] · [프로젝트] 세 탭입니다.
+//      [직원 출근] 에서 달을 골라 직원별 출근일수를 리스트로 보고, 직원을 누르면
+//      그 달 출근 날짜를 확인합니다. 직원 모드의 출근 등록/취소가 즉시 반영됩니다.
 //    - 날짜 선택기(showDatePicker)는 기본이 영어입니다. 한국어로 바꾸려면
 //      pubspec.yaml 에 flutter_localizations 를 추가하고 MaterialApp 에
 //      localizationsDelegates / supportedLocales(locale: Locale('ko')) 를 지정하세요.
@@ -433,7 +437,7 @@ class AppState extends ChangeNotifier {
     return found;
   }
 
-  /// 그 달에 출근 기록이 있는 날짜 수 (달력 요약용)
+  /// 그 달에 출근 기록이 있는 날짜 수 (달력 요약용 · 직원별 월별 출근일수)
   int workedDayCountInMonth(String employee, DateTime month) {
     return attendance
         .where((AttendanceRecord r) =>
@@ -441,6 +445,42 @@ class AppState extends ChangeNotifier {
         .map((AttendanceRecord r) => dayOf(r.checkIn))
         .toSet()
         .length;
+  }
+
+  /// 그 달 이 직원이 출근한 날짜 목록 (오래된 날짜부터)
+  /// — 관리자 [직원 출근] 리스트에서 직원을 눌렀을 때 보여 주는 상세 목록입니다.
+  List<DateTime> workedDaysInMonth(String employee, DateTime month) {
+    final Set<DateTime> days = attendance
+        .where((AttendanceRecord r) =>
+            r.employeeName == employee && isSameMonth(r.checkIn, month))
+        .map((AttendanceRecord r) => dayOf(r.checkIn))
+        .toSet();
+    return days.toList()..sort((DateTime a, DateTime b) => a.compareTo(b));
+  }
+
+  /// 그 달 마지막 출근 날짜 (없으면 null) — 리스트의 '최근 출근' 표시용
+  DateTime? lastWorkedDayInMonth(String employee, DateTime month) {
+    final List<DateTime> days = workedDaysInMonth(employee, month);
+    return days.isEmpty ? null : days.last;
+  }
+
+  /// 그 달 출근일수 리스트에 올릴 직원 이름 — 회사 직원 명단 + 그 달 기록이 있는 이름.
+  /// (명단에서 빠진 사람의 기록도 리스트에서 사라지지 않게 합니다)
+  List<String> employeeNamesForMonth(DateTime month) {
+    final Set<String> names = <String>{
+      for (final Employee e in employees) e.name,
+      for (final AttendanceRecord r in attendance)
+        if (isSameMonth(r.checkIn, month)) r.employeeName,
+    };
+    return names.toList();
+  }
+
+  /// 직원 직책(역할) — 명단에 없으면 '직원'
+  String roleOf(String employee) {
+    for (final Employee e in employees) {
+      if (e.name == employee) return e.role;
+    }
+    return '직원';
   }
 
   int logCountForProject(String projectId) =>
@@ -829,13 +869,72 @@ class AppState extends ChangeNotifier {
   /// 오늘은 건드리지 않습니다. (출근하기 전 상태 유지)
   void _seedMyAttendanceHistory(DateTime today) {
     final DateTime lastMonth = DateTime(today.year, today.month - 1, 1);
-    _seedAttendanceMonth(lastMonth.year, lastMonth.month, today);
-    _seedAttendanceMonth(today.year, today.month, today);
+    _seedAttendanceMonth(
+      currentEmployee,
+      lastMonth.year,
+      lastMonth.month,
+      today,
+      skipModulus: 11,
+      skipResidue: 5,
+      extraSaturday: true,
+    );
+    _seedAttendanceMonth(
+      currentEmployee,
+      today.year,
+      today.month,
+      today,
+      skipModulus: 11,
+      skipResidue: 5,
+      extraSaturday: true,
+    );
+
+    // 동료 직원들의 지난달 출근 기록 — 관리자 모드 [직원 출근] 리스트에서
+    // 사람마다 월별 출근일수가 다르게 보이도록 휴무일과 출근 시각을 조금씩 어긋나게 넣습니다.
+    _seedAttendanceMonth(
+      '이수진',
+      lastMonth.year,
+      lastMonth.month,
+      today,
+      skipModulus: 7,
+      skipResidue: 3,
+      extraSaturday: false,
+      minuteShift: 4,
+    );
+    _seedAttendanceMonth(
+      '박지훈',
+      lastMonth.year,
+      lastMonth.month,
+      today,
+      skipModulus: 9,
+      skipResidue: 1,
+      extraSaturday: true,
+      minuteShift: 7,
+    );
+    _seedAttendanceMonth(
+      '최영호',
+      lastMonth.year,
+      lastMonth.month,
+      today,
+      skipModulus: 13,
+      skipResidue: 6,
+      extraSaturday: false,
+      minuteShift: 1,
+    );
   }
 
-  /// 한 달치 출근 기록 — 평일 위주로 채우고, 두 번째 토요일도 출근합니다.
-  /// 한 달에 한두 번은 휴무(기록 없음)로 비워 실제 기록처럼 보이게 합니다.
-  void _seedAttendanceMonth(int year, int month, DateTime today) {
+  /// 한 달치 출근 기록 — 평일 위주로 채우고, [extraSaturday] 를 켜면 두 번째 토요일도 출근합니다.
+  /// [skipModulus] · [skipResidue] 로 휴무일을 흘뿌리고, [minuteShift] 로 출근 시각을 조금씩 달리해
+  /// 직원마다 기록이 똑같이 복사된 것처럼 보이지 않게 합니다.
+  void _seedAttendanceMonth(
+    String employee,
+    int year,
+    int month,
+    DateTime today, {
+    int skipModulus = 11,
+    int skipResidue = 5,
+    bool extraSaturday = true,
+    int minuteShift = 0,
+  }) {
     const List<int> checkInMinutes = <int>[2, 15, 0, 8, 22, 5, 18, 11];
 
     final DateTime firstDay = DateTime(year, month, 1);
@@ -848,35 +947,41 @@ class AppState extends ChangeNotifier {
       if (day.weekday == DateTime.saturday || day.weekday == DateTime.sunday) {
         continue;
       }
-      if (slot % 11 == 5) {
+      if (slot % skipModulus == skipResidue) {
         slot++;
         continue;
       }
       final int index = slot % checkInMinutes.length;
       attendance.add(
         AttendanceRecord(
-          id: 'att-h${twoDigits(month)}${twoDigits(dayNumber)}',
-          employeeName: currentEmployee,
-          checkIn: day.add(Duration(hours: 8, minutes: checkInMinutes[index])),
+          id: 'att-h${twoDigits(month)}${twoDigits(dayNumber)}-$employee',
+          employeeName: employee,
+          checkIn: day.add(
+            Duration(hours: 8, minutes: checkInMinutes[index] + minuteShift),
+          ),
         ),
       );
       slot++;
     }
 
     // 두 번째 토요일도 출근 (주말 기록도 달력에 보이도록)
-    DateTime saturday = firstDay;
-    while (saturday.weekday != DateTime.saturday) {
-      saturday = saturday.add(const Duration(days: 1));
-    }
-    saturday = saturday.add(const Duration(days: 7));
-    if (saturday.month == month && saturday.isBefore(today)) {
-      attendance.add(
-        AttendanceRecord(
-          id: 'att-h${twoDigits(month)}${twoDigits(saturday.day)}',
-          employeeName: currentEmployee,
-          checkIn: saturday.add(const Duration(hours: 8, minutes: 30)),
-        ),
-      );
+    if (extraSaturday) {
+      DateTime saturday = firstDay;
+      while (saturday.weekday != DateTime.saturday) {
+        saturday = saturday.add(const Duration(days: 1));
+      }
+      saturday = saturday.add(const Duration(days: 7));
+      if (saturday.month == month && saturday.isBefore(today)) {
+        attendance.add(
+          AttendanceRecord(
+            id: 'att-h${twoDigits(month)}${twoDigits(saturday.day)}-$employee',
+            employeeName: employee,
+            checkIn: saturday.add(
+              Duration(hours: 8, minutes: 30 + minuteShift),
+            ),
+          ),
+        );
+      }
     }
   }
 }
@@ -1344,13 +1449,14 @@ class _RootShellState extends State<RootShell> {
   int _employeeTab = 0;
   int _adminTab = 0;
 
-  /// IndexedStack 은 화면 4개를 모두 살려두므로,
+  /// IndexedStack 은 화면 5개를 모두 살려두므로,
   /// 모드를 오가도 입력 중이던 일지 내용이 사라지지 않습니다.
+  /// (관리자 탭 0=대시보드, 1=직원 출근, 2=프로젝트 → 스택 2,3,4)
   int get _stackIndex => _mode == AppMode.employee ? _employeeTab : 2 + _adminTab;
 
   int get _navIndex => _mode == AppMode.employee ? _employeeTab : _adminTab;
 
-  bool get _showProjectFab => _mode == AppMode.admin && _adminTab == 1;
+  bool get _showProjectFab => _mode == AppMode.admin && _adminTab == 2;
 
   @override
   Widget build(BuildContext context) {
@@ -1427,6 +1533,7 @@ class _RootShellState extends State<RootShell> {
           EmployeeCheckInTab(),
           EmployeeLogTab(),
           AdminDashboardTab(),
+          AdminAttendanceTab(),
           AdminProjectsTab(),
         ],
       ),
@@ -1466,6 +1573,11 @@ class _RootShellState extends State<RootShell> {
                   icon: Icon(Icons.dashboard_outlined),
                   selectedIcon: Icon(Icons.dashboard),
                   label: '대시보드',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.how_to_reg_outlined),
+                  selectedIcon: Icon(Icons.how_to_reg),
+                  label: '직원 출근',
                 ),
                 NavigationDestination(
                   icon: Icon(Icons.apartment_outlined),
@@ -4294,7 +4406,590 @@ class _DetailMetric extends StatelessWidget {
 }
 
 // -----------------------------------------------------------------------------
-// [10] 관리자 모드 ② — 프로젝트 관리
+// [10] 관리자 모드 ② — 직원 출근 (직원별 월별 출근일수)
+// -----------------------------------------------------------------------------
+
+/// 직원 한 명의 그 달 출근 요약 — 리스트 한 줄에 필요한 값만 모아 둡니다.
+class _MonthlyAttendanceRow {
+  const _MonthlyAttendanceRow({
+    required this.name,
+    required this.role,
+    required this.workedDays,
+    required this.checkedInToday,
+    required this.lastWorkedDay,
+  });
+
+  final String name;
+  final String role;
+
+  /// 그 달 출근일수
+  final int workedDays;
+
+  /// 오늘 출근을 등록했는지 (이번 달을 볼 때만 배지로 표시)
+  final bool checkedInToday;
+
+  /// 그 달 마지막 출근 날짜 (기록이 없으면 null)
+  final DateTime? lastWorkedDay;
+}
+
+/// 관리자 모드 '직원 출근' 탭 — 직원별 월별 출근일수를 리스트로 확인합니다.
+///
+/// · 상단 `‹ 2026년 12월 ›` — 이전/다음 달 이동 + 그 달 요약(직원 수 · 평균 출근일 · 총 출근일)
+/// · 직원별 리스트 — 이름 · (이번 달이면) 오늘 출근 배지 · 그 달 출근일수
+/// · 직원 카드를 누르면 그 달 출근 날짜 목록 바텀시트
+///
+/// 출근 기록은 AppState 한 곳에만 있으므로, 직원 모드에서 출근을 등록하거나
+/// 취소하면 notifyListeners() 로 이 화면도 즉시 다시 그려집니다.
+class AdminAttendanceTab extends StatefulWidget {
+  const AdminAttendanceTab({super.key});
+
+  @override
+  State<AdminAttendanceTab> createState() => _AdminAttendanceTabState();
+}
+
+class _AdminAttendanceTabState extends State<AdminAttendanceTab> {
+  /// 리스트에 보여줄 달 — 항상 1일로 맞춰 둡니다.
+  late DateTime _visibleMonth;
+
+  @override
+  void initState() {
+    super.initState();
+    _visibleMonth = _monthOf(DateTime.now());
+  }
+
+  DateTime _monthOf(DateTime date) => DateTime(date.year, date.month, 1);
+
+  /// 지금 보고 있는 달이 이번 달인지 (다음 달 이동 막기 · 오늘 배지 표시 기준)
+  bool get _isCurrentMonth => isSameMonth(_visibleMonth, DateTime.now());
+
+  void _moveMonth(int offset) {
+    setState(() {
+      _visibleMonth =
+          DateTime(_visibleMonth.year, _visibleMonth.month + offset, 1);
+    });
+  }
+
+  void _backToThisMonth() {
+    setState(() => _visibleMonth = _monthOf(DateTime.now()));
+  }
+
+  /// 그 달의 평일 수 — 이번 달이면 오늘까지만, 지난 달은 그 달 전체를 셉니다.
+  /// (아직 오지 않은 달은 0일)
+  int _weekdayCountOfMonth(DateTime month) {
+    final DateTime first = DateTime(month.year, month.month, 1);
+    final DateTime last = DateTime(month.year, month.month + 1, 0);
+    final DateTime today = dayOf(DateTime.now());
+    final DateTime end = last.isAfter(today) ? today : last;
+    if (end.isBefore(first)) return 0;
+    int count = 0;
+    for (int dayNumber = 1; dayNumber <= end.day; dayNumber++) {
+      final int weekday = DateTime(month.year, month.month, dayNumber).weekday;
+      if (weekday != DateTime.saturday && weekday != DateTime.sunday) count++;
+    }
+    return count;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+
+    // 직원 명단 + 그 달 출근일수 — 출근이 많은 사람이 위로 오도록 정렬합니다.
+    final List<_MonthlyAttendanceRow> rows = <_MonthlyAttendanceRow>[
+      for (final String name in state.employeeNamesForMonth(_visibleMonth))
+        _MonthlyAttendanceRow(
+          name: name,
+          role: state.roleOf(name),
+          workedDays: state.workedDayCountInMonth(name, _visibleMonth),
+          checkedInToday: state.checkedInToday(name),
+          lastWorkedDay: state.lastWorkedDayInMonth(name, _visibleMonth),
+        ),
+    ]..sort((_MonthlyAttendanceRow a, _MonthlyAttendanceRow b) {
+        final int byDays = b.workedDays.compareTo(a.workedDays);
+        return byDays != 0 ? byDays : a.name.compareTo(b.name);
+      });
+
+    final int totalDays = rows.fold<int>(
+      0,
+      (int sum, _MonthlyAttendanceRow row) => sum + row.workedDays,
+    );
+    final double averageDays = rows.isEmpty ? 0 : totalDays / rows.length;
+    final int weekdayCount = _weekdayCountOfMonth(_visibleMonth);
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+      children: <Widget>[
+        _buildMonthBar(theme, weekdayCount),
+        const SizedBox(height: 12),
+
+        // ── 그 달 요약 ────────────────────────────────────────────────
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: KpiCard(
+                icon: Icons.groups_rounded,
+                label: '직원',
+                value: '${rows.length}',
+                unit: '명',
+                tone: kSeedColor,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: KpiCard(
+                icon: Icons.event_available_rounded,
+                label: '평균 출근일',
+                value: averageDays.toStringAsFixed(1),
+                unit: '일',
+                tone: kAttendanceColor,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: KpiCard(
+                icon: Icons.summarize_rounded,
+                label: '총 출근일',
+                value: '$totalDays',
+                unit: '일',
+                tone: const Color(0xFFD98A1C),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+
+        // ── 직원별 리스트 ───────────────────────────────────────────
+        SectionHeader(
+          title: '직원별 출근일수',
+          subtitle: '출근일수 많은 순 · 카드를 누르면 출근 날짜를 봅니다',
+          dense: true,
+          trailing: Text(
+            '${_visibleMonth.month}월',
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        if (rows.isEmpty)
+          EmptyState(
+            icon: Icons.how_to_reg_outlined,
+            title: '직원이 없습니다',
+            message: '회사 직원 명단이 비어 있어 ${_visibleMonth.month}월 출근일수를 보여 줄 수 없습니다.',
+          )
+        else
+          for (final _MonthlyAttendanceRow row in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _buildEmployeeCard(theme, state, row, weekdayCount),
+            ),
+        const SizedBox(height: 6),
+        Center(
+          child: Text(
+            '직원 모드 [출근 체크]에서 출근을 등록하거나 취소하면 이 출근일수에 바로 반영됩니다.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.outline,
+              fontSize: 11,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// `‹ 2026년 12월 ›` 월 선택 바 — 이번 달에서는 '다음 달'을 막습니다.
+  Widget _buildMonthBar(ThemeData theme, int weekdayCount) {
+    return AppCard(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: Row(
+        children: <Widget>[
+          IconButton(
+            onPressed: () => _moveMonth(-1),
+            tooltip: '이전 달',
+            color: theme.colorScheme.onSurfaceVariant,
+            icon: const Icon(Icons.chevron_left_rounded),
+          ),
+          Expanded(
+            child: Column(
+              children: <Widget>[
+                Text(
+                  '${_visibleMonth.year}년 ${_visibleMonth.month}월',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  _isCurrentMonth
+                      ? '이번 달 · 평일 $weekdayCount일'
+                      : '평일 $weekdayCount일',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (!_isCurrentMonth)
+            IconButton(
+              onPressed: _backToThisMonth,
+              tooltip: '이번 달로',
+              visualDensity: VisualDensity.compact,
+              color: theme.colorScheme.primary,
+              icon: const Icon(Icons.today_rounded, size: 20),
+            ),
+          IconButton(
+            onPressed: _isCurrentMonth ? null : () => _moveMonth(1),
+            tooltip: '다음 달',
+            color: theme.colorScheme.onSurfaceVariant,
+            icon: const Icon(Icons.chevron_right_rounded),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 직원 한 줄 — 이름 · (이번 달이면) 오늘 출근 배지 · 그 달 출근일수(오른쪽 큰 숫자)
+  Widget _buildEmployeeCard(
+    ThemeData theme,
+    AppState state,
+    _MonthlyAttendanceRow row,
+    int weekdayCount,
+  ) {
+    final bool hasRecord = row.workedDays > 0;
+    final double ratio = weekdayCount == 0
+        ? 0
+        : (row.workedDays / weekdayCount).clamp(0.0, 1.0).toDouble();
+    final DateTime? last = row.lastWorkedDay;
+    final String recentText = last == null
+        ? '이 달 출근 기록 없음'
+        : '최근 출근 ${last.month}.${last.day} (${_kWeekdays[last.weekday - 1]})';
+
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+      onTap: () => _showEmployeeMonthSheet(theme, state, row, weekdayCount),
+      child: Row(
+        children: <Widget>[
+          CircleAvatar(
+            radius: 19,
+            backgroundColor: hasRecord
+                ? theme.colorScheme.primaryContainer
+                : theme.colorScheme.surfaceContainerHighest,
+            child: Text(
+              row.name.substring(0, 1),
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+                color: hasRecord
+                    ? theme.colorScheme.onPrimaryContainer
+                    : theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        row.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        row.role,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: <Widget>[
+                    if (_isCurrentMonth) ...<Widget>[
+                      StatusPill(
+                        label: row.checkedInToday ? '오늘 출근' : '오늘 미출근',
+                        color: row.checkedInToday
+                            ? kAttendanceColor
+                            : const Color(0xFF8A94A6),
+                        icon: row.checkedInToday
+                            ? Icons.check_circle_rounded
+                            : Icons.schedule_rounded,
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text(
+                        recentText,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 5,
+                    backgroundColor: theme.colorScheme.surfaceContainerHighest,
+                    color: kAttendanceColor,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text.rich(
+                TextSpan(
+                  children: <InlineSpan>[
+                    TextSpan(
+                      text: '${row.workedDays}',
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.8,
+                        color:
+                            hasRecord ? kAttendanceColor : theme.colorScheme.outline,
+                      ),
+                    ),
+                    TextSpan(
+                      text: '일',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                '출근일수',
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                  fontSize: 10.5,
+                ),
+              ),
+            ],
+          ),
+          Icon(
+            Icons.chevron_right_rounded,
+            size: 18,
+            color: theme.colorScheme.outline,
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 직원의 그 달 출근 날짜 목록 바텀시트
+  void _showEmployeeMonthSheet(
+    ThemeData theme,
+    AppState state,
+    _MonthlyAttendanceRow row,
+    int weekdayCount,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      builder: (BuildContext sheetContext) {
+        final ThemeData sheetTheme = Theme.of(sheetContext);
+        final List<DateTime> days =
+            state.workedDaysInMonth(row.name, _visibleMonth);
+        final double ratio = weekdayCount == 0
+            ? 0
+            : (days.length / weekdayCount).clamp(0.0, 1.0).toDouble();
+        final double maxHeight =
+            MediaQuery.sizeOf(sheetContext).height * 0.82;
+
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '${row.name} · ${_visibleMonth.month}월 출근',
+                  style: sheetTheme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.4,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_visibleMonth.year}년 ${_visibleMonth.month}월 · ${row.role}',
+                  style: sheetTheme.textTheme.bodySmall?.copyWith(
+                    color: sheetTheme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: _DetailMetric(
+                        label: '출근일수',
+                        value: '${days.length}일',
+                        icon: Icons.how_to_reg_rounded,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _DetailMetric(
+                        label: '이 달 평일',
+                        value: '$weekdayCount일',
+                        icon: Icons.calendar_month_rounded,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: _DetailMetric(
+                        label: '출근율',
+                        value: '${(ratio * 100).round()}%',
+                        icon: Icons.percent_rounded,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(999),
+                  child: LinearProgressIndicator(
+                    value: ratio,
+                    minHeight: 6,
+                    backgroundColor:
+                        sheetTheme.colorScheme.surfaceContainerHighest,
+                    color: kAttendanceColor,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                Text(
+                  '출근 날짜',
+                  style: sheetTheme.textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                if (days.isEmpty)
+                  const InfoLine(
+                    icon: Icons.event_busy_rounded,
+                    text: '이 달에는 출근 기록이 없습니다.',
+                  )
+                else
+                  AppCard(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                    child: Column(
+                      children: <Widget>[
+                        for (int i = 0; i < days.length; i++) ...<Widget>[
+                          if (i > 0) const Divider(),
+                          _buildWorkedDayRow(
+                              sheetTheme, state, row.name, days[i]),
+                        ],
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 16),
+                InfoLine(
+                  icon: Icons.sync_rounded,
+                  text: '직원 모드 [출근 체크] 달력에서 출근을 등록하거나 취소하면 '
+                      '이 목록과 출근일수에 바로 반영됩니다.',
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                    child: const Text('닫기'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// 출근한 하루 — 날짜 · 요일 · 출근 시각
+  Widget _buildWorkedDayRow(
+    ThemeData theme,
+    AppState state,
+    String name,
+    DateTime day,
+  ) {
+    final AttendanceRecord? record = state.recordForDay(name, day);
+    final bool isSunday = day.weekday == DateTime.sunday;
+    final bool isSaturday = day.weekday == DateTime.saturday;
+    final Color dayColor = isSunday
+        ? const Color(0xFFD64545)
+        : isSaturday
+            ? const Color(0xFF2C7BE5)
+            : theme.colorScheme.onSurface;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 30,
+            child: Text(
+              twoDigits(day.day),
+              style: theme.textTheme.titleSmall?.copyWith(
+                fontWeight: FontWeight.w800,
+                color: dayColor,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '${day.month}월 ${day.day}일 (${_kWeekdays[day.weekday - 1]})',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+          if (record != null)
+            Text(
+              formatTime(record.checkIn),
+              style: theme.textTheme.labelLarge?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [11] 관리자 모드 ③ — 프로젝트 관리
 // -----------------------------------------------------------------------------
 
 class AdminProjectsTab extends StatelessWidget {
@@ -5026,7 +5721,7 @@ class _MiniTag extends StatelessWidget {
 }
 
 // -----------------------------------------------------------------------------
-// [11] 프로젝트 생성 다이얼로그
+// [12] 프로젝트 생성 다이얼로그
 // -----------------------------------------------------------------------------
 
 /// 다이얼로그가 돌려주는 입력값
