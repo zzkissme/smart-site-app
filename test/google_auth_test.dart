@@ -264,6 +264,33 @@ void main() {
     expect(find.textContaining('Google 로그인'), findsNothing);
   });
 
+  testWidgets('Google 가입 마무리 화면은 좁은 휴대폰 폭(360dp)에서도 넘치지 않는다',
+      (WidgetTester tester) async {
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(360, 740);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(SmartSiteApp(
+      googleAuth: FakeGoogleAuth(<GoogleAuthUser?>[
+        _googleUser(uid: 'google-narrow', email: 'narrow@gmail.com', displayName: '좁은화면'),
+      ]),
+    ));
+    await tester.pumpAndSettle();
+
+    // 로그인 화면 자체도 좁은 폭에서 오버플로 없이 그려집니다.
+    expect(find.byKey(const Key('auth-google-signin')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await _tap(tester, find.byKey(const Key('auth-google-signin')));
+    expect(find.text('Google 가입 마무리'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 직원 모드(업체 코드 · 직책 칸)도 넘치지 않습니다.
+    await _tap(tester, find.text('직원'));
+    expect(find.byKey(const Key('google-signup-code')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   group('Google 로그인 단위 테스트', () {
     test('Google 로그인 클라이언트가 없으면 안내 문구를 돌려준다', () async {
       final AppState state = AppState();
