@@ -98,7 +98,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('저장한 일지 사진이 관리자 대시보드 피드에 보이고, 탭하면 크게 볼 수 있다',
+  testWidgets('저장한 일지 사진이 관리자 대시보드 사진 섹션에 보이고, 탭하면 크게 볼 수 있다',
       (WidgetTester tester) async {
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(400, 2000);
@@ -125,7 +125,15 @@ void main() {
     await tester.tap(find.byKey(const Key('demo-owner')));
     await tester.pumpAndSettle();
 
-    // 피드에 방금 올린 사진(메모리 바이트) 이 실제 이미지로 보입니다.
+    // 대시보드의 '현장 사진' 섹션은 요약·일별 인원·자재 아래에 있어서 스크롤해 내려갑니다.
+    final Finder dashboardList = find.byType(ListView).first;
+    for (int i = 0; i < 12 && find.text('현장 사진').evaluate().isEmpty; i++) {
+      await tester.drag(dashboardList, const Offset(0, -400));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('현장 사진'), findsOneWidget);
+
+    // 사진 섹션에 방금 올린 사진(메모리 바이트)이 실제 이미지로 보입니다.
     final Finder uploadedThumb = find.byWidgetPredicate(
       (Widget widget) => widget is PhotoThumb && widget.photo.bytes != null,
     );

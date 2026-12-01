@@ -210,7 +210,8 @@ void main() {
 
     // 관리자 모드로 전환하면 대시보드가 열립니다.
     await _tap(tester, find.text('관리자 모드'));
-    expect(find.text('현장 일지 피드'), findsOneWidget);
+    // 대시보드가 열리면 맨 위 요약에 '총 인원'·'작업 일수'가 보입니다.
+    expect(find.text('총 인원'), findsOneWidget);
     expect(find.text('대시보드'), findsWidgets);
     // 직원에게는 권한 설정 버튼이 없습니다 (사업자만).
     expect(find.byKey(const Key('manage-permissions-button')), findsNothing);
