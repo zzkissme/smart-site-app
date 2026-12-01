@@ -43,7 +43,7 @@ flutter create --platforms=ios,android --project-name smart_site_app .
 cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 ```
 
-- 추가 패키지 설치가 필요 없습니다. `material.dart` 만 사용합니다.
+- 추가 패키지 목록은 `pubspec.yaml` 에 있습니다(`firebase_*`, `image_picker`). `flutter pub get` 한 번이면 됩니다.
 - 저장은 `Ctrl+S`(VS Code) 또는 `r` 키(터미널)로 핫 리로드하면 됩니다.
 
 ## 로그인 · 가입 (업체 코드)
@@ -74,7 +74,9 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 | 모드 | 탭 | 내용 |
 | --- | --- | --- |
 | 직원 | 출근 체크 | 오늘 날짜·직원명·출근 상태 배지, 출근 시각, `출근하기` 버튼(현장 선택 없음), 월간 출근 달력 — 날짜를 누르면 바텀시트가 열려 기록이 없는 날은 `출근 등록하기` / `출근하기`, 기록이 있는 날은 `출근 취소 (미출근으로 변경)`, 미래 날짜는 등록 불가 안내만 표시 |
-| 직원 | 현장 일지 | **진행 중인 현장 리스트**(현장명·주소·발주처·배정 인원·일지 건수·오늘 작성 여부) → 현장을 누르면 그 현장의 **일지 작성 화면**(상단 뒤로가기로 목록 복귀): 작업 날짜 선택, 투입 인원(회사 직원 선택 칩 — 오늘 출근한 직원은 `출근` 표시, 목록에 없는 작업자는 직접 입력, +/− 인원 수), 자재 사용내역 추가/삭제, 샘플 현장 사진 추가/삭제, 작업 내용·특이사항 메모, 일지 저장, 이 현장의 최근 일지 3건 |
+- 현장 일지 작성 화면의 **현장 사진**: `사진 추가` → 웹은 파일 선택 창, 휴대폰은 갤러리(여러 장 선택 가능,
+  긴 변 1600px · 품질 85 로 축소) → 썸네일 미리보기와 개별 삭제(X) → 일지 저장 시 Firebase Storage 업로드.
+  관리자 대시보드 피드와 일지 상세에서도 실제 사진 썸네일이 보이고, 누르면 크게 볼 수 있습니다.
 | 관리자 | 대시보드 | KPI 3개(오늘 출근 인원·진행 프로젝트·오늘 일지), 현장 필터 칩, 날짜별 일지 피드(탭하면 상세), 오늘 직원별 출근 현황(출근 시각과 상태만 표시) |
 | 관리자 | 직원 출근 | **`‹ 2026년 12월 ›` 월 선택 바**(이전/다음 달, 이번 달에서는 다음 달 막힘 · `오늘` 버튼으로 이번 달 복귀) + 그 달 요약 KPI(직원 수 · 평균 출근일 · 총 출근일) + **직원별 출근일수 리스트**(이름·직책·오늘 출근 배지·최근 출근일·출근일수 막대, 오른쪽에 `20일` 큰 숫자, 출근일수 많은 순). 직원 카드를 누르면 그 달 **출근 날짜 목록**(날짜·요일·출근 시각)과 출근율 바텀시트 |
 | 관리자 | 프로젝트 | 현장 목록(주소·상태 배지·일지/배정 인원), 카드를 누르면 상세 시트에서 **일자별 투입 인원 · 배정 인원 추가·해제**, 완료 처리/되돌리기, 우하단 [+ 프로젝트 생성] |
@@ -121,9 +123,10 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 | 항목 | 내용 |
 | --- | --- |
 | 프로젝트 | `smart-site-app-5aae6` (웹 앱) — `lib/firebase_options.dart` |
-| 패키지 | `firebase_core` · `firebase_auth` · `cloud_firestore` |
+| 패키지 | `firebase_core` · `firebase_auth` · `cloud_firestore` · `firebase_storage` · `image_picker` |
 | 로그인 | 이메일 · 비밀번호(6자 이상). 한국어 오류 문구(이메일 중복, 비밀번호 6자 미만, 로그인 실패, 없는 업체 코드 등) |
 | 실시간 | 업체 자료 4개를 `snapshots()` 로 구독 — 새로고침 · 다른 탭 변경도 바로 반영 |
+| 사진 | `image_picker` 로 고른 사진을 일지 저장 시 **Firebase Storage** 에 올리고 `photoUrls` 에 주소를 저장 |
 
 ### Firestore 구조
 
@@ -132,7 +135,35 @@ companies/{companyId}                    { name, code, ownerName, ownerUid, crea
 users/{uid}                              { uid, email, name, role: 'owner'|'employee', companyId, jobTitle, createdAt }
 companies/{companyId}/projects/{id}      { name, address, client, startDate, status, assignedEmployeeNames }
 companies/{companyId}/attendance/{id}    { employeeName, checkIn }
-companies/{companyId}/daily_logs/{id}    { projectId, date, author, workerCount, workerNames, materials, photos, memo, createdAt }
+companies/{companyId}/daily_logs/{id}    { projectId, date, author, workerCount, workerNames, materials, photos, photoUrls, memo, createdAt }
+```
+
+### Firebase Storage 구조 (현장 일지 사진)
+
+```
+companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg
+```
+
+- 일지 저장 → 첨부 사진을 위 경로에 올리고(`putData` + 진행률 표시) → 받은 다운로드 주소를
+  `daily_logs` 문서의 `photoUrls`(그리고 `photos[].url`)에 저장합니다.
+- 화면에서는 `SitePhoto.bytes`(선택 직후 미리보기) → `SitePhoto.url`(Storage 주소) 순으로 보여 주고,
+  둘 다 없으면 예전처럼 팔레트 샘플 카드를 그립니다. 예전 문서(`photos` 배열만 있는 일지)도 그대로 열립니다.
+- 데모 체험은 Storage 에 쓰지 않고 메모리 바이트로만 미리보기합니다.
+- Storage 보안 규칙이 막으면 화면에 한국어 안내(`사진 저장 권한이 없습니다 …`)가 뜹니다.
+  Firebase 콘솔 > Storage 에서 버킷을 **시작하기** 하고, 아래처럼 로그인 사용자만 업로드하도록 두면 됩니다.
+
+```
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /companies/{companyId}/{allPaths=**} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null
+                   && request.resource.size < 10 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+    }
+  }
+}
 ```
 
 - 직원 목록: `users` 컬렉션에서 `where('companyId', isEqualTo: companyId)` 구독
@@ -173,9 +204,9 @@ service cloud.firestore {
    `toggleProjectMember` 가 실제로 Firestore 에 쓰고, 구독(`snapshots`)이 화면을 다시 맞춥니다.
    다음은 보안 규칙을 로그인 기반으로 강화하고(`## Firebase 연동` 참고), 업체 코드 중복 확인을
    트랜잭션으로 바꾸는 일입니다.
-2. **image_picker** — `lib/main.dart` 에 `[image_picker 연결 지점 1]`(사진 추가), `[image_picker 연결 지점 2]`
-   (썸네일 표시) 주석이 있습니다. `SitePhoto` 에 `path` 필드를 추가하고 `PhotoThumb` 의 그라데이션을
-   `Image.file(File(path))` 로 바꾸면 됩니다.
+2. ~~image_picker~~ — 완료. `사진 추가` 버튼이 `pickMultiImage(maxWidth: 1600, imageQuality: 85)` 로
+   사진을 고르고, 저장할 때 Firebase Storage 에 올린 뒤 `photoUrls` 로 남깁니다.
+   (테스트에서는 `PhotoPickerService.override` 로 가짜 사진을 넣습니다)
 3. **한국어 달력** — `showDatePicker` 는 기본이 영어입니다. `pubspec.yaml` 에 `flutter_localizations`
    를 넣고 `MaterialApp` 에 `localizationsDelegates` / `supportedLocales: [Locale('ko')]` 를 지정하세요.
 4. **로그인 · 권한** — 지금은 `AppState.currentEmployee` 가 '김민수'로 고정되어 있습니다.
@@ -183,9 +214,12 @@ service cloud.firestore {
 ## 참고
 
 - Flutter 3.50 기준 `dart analyze` 오류 0건입니다. (`analysis_options.yaml` 의 flutter_lints include 경고와
-  `material_ui` 안내(info) 2건은 이전부터 있던 것입니다)
+  `material_ui` 안내(info) 3건은 이전부터 있던 것입니다)
 - 위젯 테스트: `flutter test` — 관리자 [직원 출근] 탭이 좁은 휴대폰 폭(360dp)·넓은 화면에서
   오버플로 없이 그려지고, 직원 카드를 누르면 출근 날짜 시트가 열리는지 확인합니다.
   (`test/admin_attendance_layout_test.dart`)
+- 사진 테스트: `test/photo_upload_test.dart` — 사진 두 장 첨부 → 썸네일 · 개별 삭제 → 저장 시 초기화,
+  저장한 사진이 관리자 대시보드 피드에 보이고 탭하면 크게 보기 다이얼로그가 열리는지,
+  Firestore `photos` + `photoUrls` 호환 변환과 Storage 오류 문구를 확인합니다.
 - Flutter 3.47 이후 `package:flutter/material.dart` 가 `package:material_ui/material_ui.dart` 로
   대체 예정이라 info 수준 안내가 뜹니다. 기능은 그대로 동작하며, 나중에 옮기면 됩니다.

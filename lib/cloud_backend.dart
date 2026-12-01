@@ -14,14 +14,21 @@
 //    companies/{companyId}/projects/{id}     현장
 //    companies/{companyId}/attendance/{id}   출근 기록
 //    companies/{companyId}/daily_logs/{id}   현장 일지
+//
+//  Firebase Storage 구조 (현장 일지 사진)
+//    companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg
+//    → 업로드 후 받은 다운로드 URL 을 daily_logs 문서의 photoUrls(와
+//      photos[].url) 에 저장합니다.
 // =============================================================================
 
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 
 import 'firebase_options.dart';
 
@@ -93,12 +100,17 @@ class CloudSession {
 // -----------------------------------------------------------------------------
 
 class CloudBackend {
-  CloudBackend({FirebaseAuth? auth, FirebaseFirestore? firestore})
-      : _auth = auth ?? FirebaseAuth.instance,
-        _db = firestore ?? FirebaseFirestore.instance;
+  CloudBackend({
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+    FirebaseStorage? storage,
+  })  : _auth = auth ?? FirebaseAuth.instance,
+        _db = firestore ?? FirebaseFirestore.instance,
+        _storage = storage ?? FirebaseStorage.instance;
 
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
+  final FirebaseStorage _storage;
 
   /// Firebase 앱 초기화 후 백엔드를 만듭니다. (main 에서 한 번)
   static Future<CloudBackend> initialize() async {
@@ -462,6 +474,53 @@ class CloudBackend {
         .set(data, SetOptions(merge: true));
   }
 
+  /// 현장 일지 사진 여러 장을 Firebase Storage 에 올리고 다운로드 URL 을 돌려줍니다.
+  ///
+  /// 경로: `companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg`
+  /// [onProgress] 는 (올린 장 수, 지금 장의 진행률 0~1) 을 받습니다.
+  /// Storage 가 사용 설정되지 않았거나 보안 규칙이 막으면 [CloudException] 을 던집니다.
+  Future<List<String>> uploadLogPhotos({
+    required String companyId,
+    required String logId,
+    required List<Uint8List> photos,
+    void Function(int uploadedCount, double currentFileFraction)? onProgress,
+  }) async {
+    final List<String> downloadUrls = <String>[];
+    for (int i = 0; i < photos.length; i++) {
+      final String path = 'companies/$companyId/daily_logs/$logId/'
+          '${i}_${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final Reference ref = _storage.ref(path);
+      try {
+        final UploadTask task = ref.putData(
+          photos[i],
+          SettableMetadata(contentType: 'image/jpeg'),
+        );
+        task.snapshotEvents.listen(
+          (TaskSnapshot snapshot) {
+            final int total = snapshot.totalBytes;
+            if (total <= 0) return;
+            onProgress?.call(i, snapshot.bytesTransferred / total);
+          },
+          onError: (Object _) {
+            // 최종 오류는 아래 await task 에서 잡습니다.
+          },
+        );
+        await task;
+        downloadUrls.add(await ref.getDownloadURL());
+        onProgress?.call(i + 1, 0);
+      } on FirebaseException catch (error) {
+        throw CloudException(
+          'storage-${error.code}',
+          friendlyStorageError(error),
+        );
+      } catch (error) {
+        throw CloudException('storage-failed', friendlyStorageError(error));
+      }
+    }
+    onProgress?.call(photos.length, 1);
+    return downloadUrls;
+  }
+
   // ── 변환 ───────────────────────────────────────────────────────────────────
 
   static CloudAccount _accountFromMap(String uid, Map<String, dynamic> data) {
@@ -542,6 +601,42 @@ String friendlyAuthError(String code) {
     default:
       return '로그인 처리 중 문제가 생겼습니다. ($code)';
   }
+}
+
+/// Firebase Storage 오류 → 한국어 안내
+///
+/// 웹에서 버킷이 없거나 Storage 를 아직 사용 설정하지 않으면 오류 코드가
+/// `unknown` 으로 오고 메시지에 404 가 들어오는 경우가 있어 그 경우도 안내합니다.
+String friendlyStorageError(Object error) {
+  if (error is CloudException) return error.message;
+  if (error is FirebaseException) {
+    final String detail = error.message ?? '';
+    switch (error.code) {
+      case 'unauthorized':
+      case 'permission-denied':
+        return '사진 저장 권한이 없습니다. Firebase Storage 보안 규칙에서 로그인한 사용자의 업로드를 허용해 주세요. (${error.code})';
+      case 'bucket-not-found':
+      case 'not-found':
+      case 'object-not-found':
+        return '사진 저장 공간(Storage 버킷)을 찾을 수 없습니다. Firebase 콘솔 > Storage 에서 사용 설정했는지 확인해 주세요. (${error.code})';
+      case 'quota-exceeded':
+        return '저장 공간 한도를 초과했습니다. Firebase 요금제 · 사용량을 확인해 주세요. (${error.code})';
+      case 'canceled':
+        return '사진 업로드가 취소되었습니다. (${error.code})';
+      case 'retry-limit-exceeded':
+        return '사진 업로드가 시간 안에 끝나지 않았습니다. 네트워크를 확인한 뒤 다시 시도해 주세요. (${error.code})';
+      case 'unknown':
+        if (detail.contains('404') ||
+            detail.toLowerCase().contains('not found') ||
+            detail.toLowerCase().contains('bucket')) {
+          return 'Firebase Storage 가 아직 사용 설정되지 않았거나 버킷 주소가 다릅니다. Firebase 콘솔 > Storage 에서 시작하기를 눌러 주세요. (unknown/404)';
+        }
+        return '사진 업로드 중 알 수 없는 오류가 생겼습니다. (unknown) $detail';
+      default:
+        return '사진 업로드 중 문제가 생겼습니다. (${error.code})';
+    }
+  }
+  return '사진 업로드 중 문제가 생겼습니다. ($error)';
 }
 
 /// Firestore 오류 → 한국어 안내

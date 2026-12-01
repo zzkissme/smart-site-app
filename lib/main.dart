@@ -37,8 +37,11 @@
 //      이때는 AppState 가 인메모리로 동작합니다(데모 시드 + 로컬 가입).
 //    - 데모 체험(김민수 · 김대표)은 지금도 인메모리 시드 데이터만 쓰므로
 //      Firebase 에 더미 데이터를 쓰지 않습니다.
-//    - 현장 사진은 image_picker 없이 "샘플 사진 카드"로 동작합니다.
-//      실제 연결 지점은 [8]번 섹션의 주석 두 곳([image_picker 연결 지점])에 표시했습니다.
+//    - 현장 사진은 image_picker(갤러리 · 웹 파일 선택)로 첨부하고,
+//      클라우드 계정에서는 일지 저장 시 Firebase Storage 에 올린 뒤
+//      daily_logs 문서의 photoUrls(사진 다운로드 주소)에 저장합니다.
+//      · 경로: companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg
+//      · 데모 체험은 Firebase 에 쓰지 않고 메모리의 바이트로만 미리보기합니다.
 //    - 직원 출근에는 현장 선택이 없습니다. 현장별 인력은 프로젝트의 '배정 인원'
 //      (Project.assignedEmployeeNames)으로 관리하고, 현장 일지의 투입 인원 기본값이 됩니다.
 //    - 출근은 하루 한 번만 등록합니다. (퇴근 기록은 두지 않습니다)
@@ -63,6 +66,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:image_picker/image_picker.dart';
 
 import 'cloud_backend.dart';
 
@@ -317,19 +321,93 @@ class AttendanceRecord {
 }
 
 /// 현장 사진 한 장.
-/// 지금은 실제 파일 경로 대신 팔레트 인덱스로 "샘플 사진"을 그립니다.
-/// image_picker 를 붙일 때는 `final String? path;` 필드를 추가하고
-/// PhotoThumb 안의 그라데이션을 Image.file 로 바꾸면 됩니다.
+///
+/// - [bytes] : 사진을 고른 직후의 원본 바이트 (업로드 전 미리보기 · 데모 모드)
+/// - [url]   : Firebase Storage 에 올린 뒤 받은 다운로드 주소
+/// 둘 다 없으면 예전처럼 팔레트 인덱스로 그리는 샘플 사진입니다.
 class SitePhoto {
   const SitePhoto({
     required this.id,
     required this.caption,
     required this.paletteIndex,
+    this.bytes,
+    this.url,
   });
 
   final String id;
   final String caption;
   final int paletteIndex;
+  final Uint8List? bytes;
+  final String? url;
+
+  /// 실제 사진(로컬 바이트 또는 업로드된 주소)이 있는지
+  bool get hasImage => bytes != null || (url != null && url!.isNotEmpty);
+
+  /// 업로드가 끝난 사진에 다운로드 주소를 붙인 복사본
+  SitePhoto withUrl(String downloadUrl) => SitePhoto(
+        id: id,
+        caption: caption,
+        paletteIndex: paletteIndex,
+        bytes: bytes,
+        url: downloadUrl,
+      );
+}
+
+/// 사진 선택기 — 웹에서는 파일 선택 창, 모바일에서는 갤러리가 열립니다.
+/// (image_picker · 긴 변 1600px, 품질 85 로 줄여서 받습니다)
+///
+/// 위젯 테스트에서는 [override] 에 가짜 파일을 돌려주는 함수를 넣어
+/// 실제 파일 선택 창 없이 같은 화면 흐름을 검사할 수 있습니다.
+class PhotoPickerService {
+  const PhotoPickerService._();
+
+  @visibleForTesting
+  static Future<List<XFile>> Function()? override;
+
+  static Future<List<XFile>> pickImages() async {
+    final Future<List<XFile>> Function()? overrideFn = override;
+    if (overrideFn != null) return overrideFn();
+    final ImagePicker picker = ImagePicker();
+    return picker.pickMultiImage(maxWidth: 1600, imageQuality: 85);
+  }
+}
+
+/// Firestore `daily_logs` 문서의 `photos` 배열과 `photoUrls` 를 합쳐
+/// 화면용 [SitePhoto] 목록으로 만듭니다. (예전 문서 · 새 문서 모두 호환)
+List<SitePhoto> sitePhotosFromCloud(
+  List<dynamic> rawPhotos,
+  List<String> photoUrls,
+) {
+  final List<SitePhoto> photos = <SitePhoto>[];
+  for (int i = 0; i < rawPhotos.length; i++) {
+    final dynamic item = rawPhotos[i];
+    if (item is! Map) continue;
+    final String ownUrl = (item['url'] as String?) ?? '';
+    final String url =
+        ownUrl.isNotEmpty ? ownUrl : (i < photoUrls.length ? photoUrls[i] : '');
+    photos.add(
+      SitePhoto(
+        id: (item['id'] as String?) ?? 'photo-$i',
+        caption: (item['caption'] as String?) ?? '',
+        paletteIndex: (item['paletteIndex'] as num?)?.toInt() ?? i,
+        url: url.isEmpty ? null : url,
+      ),
+    );
+  }
+  // photos 배열이 비어 있고 photoUrls 만 있는 문서도 보이게 합니다.
+  if (photos.isEmpty) {
+    for (int i = 0; i < photoUrls.length; i++) {
+      photos.add(
+        SitePhoto(
+          id: 'photo-url-$i',
+          caption: '현장 사진 ${i + 1}',
+          paletteIndex: i,
+          url: photoUrls[i],
+        ),
+      );
+    }
+  }
+  return photos;
 }
 
 /// 자재 사용내역 한 줄
@@ -1085,6 +1163,10 @@ class AppState extends ChangeNotifier {
           (row['materials'] as List<dynamic>?) ?? const <dynamic>[];
       final List<dynamic> rawPhotos =
           (row['photos'] as List<dynamic>?) ?? const <dynamic>[];
+      final List<String> photoUrls = <String>[
+        for (final dynamic url in (row['photoUrls'] as List<dynamic>?) ?? const <dynamic>[])
+          if (url is String && url.isNotEmpty) url,
+      ];
 
       list.add(
         SiteLog(
@@ -1106,15 +1188,7 @@ class AppState extends ChangeNotifier {
                   unit: (item['unit'] as String?) ?? '',
                 ),
           ],
-          photos: <SitePhoto>[
-            for (final dynamic item in rawPhotos)
-              if (item is Map)
-                SitePhoto(
-                  id: (item['id'] as String?) ?? '',
-                  caption: (item['caption'] as String?) ?? '',
-                  paletteIndex: (item['paletteIndex'] as num?)?.toInt() ?? 0,
-                ),
-          ],
+          photos: sitePhotosFromCloud(rawPhotos, photoUrls),
           memo: (row['memo'] as String?) ?? '',
           createdAt: cloudDateTime(row['createdAt']) ?? date,
         ),
@@ -1200,7 +1274,13 @@ class AppState extends ChangeNotifier {
               'id': p.id,
               'caption': p.caption,
               'paletteIndex': p.paletteIndex,
+              if (p.url != null && p.url!.isNotEmpty) 'url': p.url,
             },
+        ],
+        // 사진 다운로드 주소만 따로 모은 필드 (다른 화면에서 쓰기 쉽게)
+        'photoUrls': <String>[
+          for (final SitePhoto p in log.photos)
+            if (p.url != null && p.url!.isNotEmpty) p.url!,
         ],
         'memo': log.memo,
         'createdAt': log.createdAt,
@@ -1477,6 +1557,73 @@ class AppState extends ChangeNotifier {
       workerNames: List<String>.unmodifiable(workerNames),
       materials: List<MaterialUsage>.unmodifiable(materials),
       photos: List<SitePhoto>.unmodifiable(photos),
+      memo: memo,
+      createdAt: DateTime.now(),
+    );
+    logs.add(log);
+    _pushSiteLog(log);
+    notifyListeners();
+    return log;
+  }
+
+  /// 현장 일지 저장 — 첨부한 사진을 Firebase Storage 에 먼저 올린 뒤 저장합니다.
+  ///
+  /// · 클라우드 로그인 계정: 사진 바이트를 `companies/{companyId}/daily_logs/{logId}/…`
+  ///   에 올리고 받은 다운로드 주소를 일지의 photoUrls 로 저장합니다.
+  /// · 데모 체험(로그인 안 된 메모리 모드): Firebase 에 쓰지 않고 바이트만 들고 있습니다.
+  ///
+  /// 사진 업로드가 실패하면 [CloudException] 을 그대로 던져 화면이 한국어 안내를 보여 줍니다.
+  /// (이때는 일지를 저장하지 않습니다)
+  Future<SiteLog> addSiteLogWithPhotoUpload({
+    required String projectId,
+    required DateTime date,
+    required int workerCount,
+    required List<String> workerNames,
+    required List<MaterialUsage> materials,
+    required List<SitePhoto> photos,
+    required String memo,
+    String? author,
+    void Function(double fraction)? onUploadProgress,
+  }) async {
+    final String logId = _newId('log');
+    List<SitePhoto> resolvedPhotos = List<SitePhoto>.from(photos);
+
+    final List<int> uploadIndexes = <int>[
+      for (int i = 0; i < photos.length; i++)
+        if (photos[i].bytes != null && (photos[i].url == null || photos[i].url!.isEmpty)) i,
+    ];
+
+    if (isCloudSession && uploadIndexes.isNotEmpty) {
+      final String companyId = _currentAccount!.companyId;
+      final List<String> urls = await _cloud!.uploadLogPhotos(
+        companyId: companyId,
+        logId: logId,
+        photos: <Uint8List>[
+          for (final int i in uploadIndexes) photos[i].bytes!,
+        ],
+        onProgress: (int uploadedCount, double currentFileFraction) {
+          if (onUploadProgress == null) return;
+          final double total = uploadIndexes.length.toDouble();
+          final double fraction =
+              (uploadedCount + currentFileFraction) / total;
+          onUploadProgress(fraction.clamp(0, 1).toDouble());
+        },
+      );
+      for (int k = 0; k < uploadIndexes.length; k++) {
+        resolvedPhotos[uploadIndexes[k]] =
+            resolvedPhotos[uploadIndexes[k]].withUrl(urls[k]);
+      }
+    }
+
+    final SiteLog log = SiteLog(
+      id: logId,
+      projectId: projectId,
+      date: date,
+      author: author ?? currentUserName,
+      workerCount: workerCount,
+      workerNames: List<String>.unmodifiable(workerNames),
+      materials: List<MaterialUsage>.unmodifiable(materials),
+      photos: List<SitePhoto>.unmodifiable(resolvedPhotos),
       memo: memo,
       createdAt: DateTime.now(),
     );
@@ -2056,7 +2203,8 @@ class StatusPill extends StatelessWidget {
   }
 }
 
-/// 현장 사진 썸네일 (지금은 그라데이션 샘플 카드)
+/// 현장 사진 썸네일 — 실제 사진([SitePhoto.bytes] 또는 [SitePhoto.url])이 있으면
+/// 그 사진을 그리고, 없으면 예전처럼 팔레트 샘플 카드를 그립니다.
 class PhotoThumb extends StatelessWidget {
   const PhotoThumb({
     super.key,
@@ -2075,82 +2223,122 @@ class PhotoThumb extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Widget thumb = ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            _content(context),
+            if (photo.caption.isNotEmpty)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  padding: const EdgeInsets.fromLTRB(7, 12, 7, 6),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: <Color>[Colors.transparent, Colors.black54],
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                    ),
+                  ),
+                  child: Text(
+                    photo.caption,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            if (onDelete != null)
+              Positioned(
+                top: 4,
+                right: 4,
+                child: GestureDetector(
+                  onTap: onDelete,
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: const BoxDecoration(
+                      color: Colors.black45,
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.close_rounded,
+                        size: 13, color: Colors.white),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    if (onTap == null) return thumb;
+    return GestureDetector(onTap: onTap, child: thumb);
+  }
+
+  /// 사진 본문 — 로컬 바이트 → Storage 주소 → 샘플 카드 순으로 고릅니다.
+  Widget _content(BuildContext context) {
+    final Uint8List? bytes = photo.bytes;
+    if (bytes != null) {
+      return Image.memory(
+        bytes,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (BuildContext _, Object _, StackTrace? _) => _sampleCard(),
+      );
+    }
+    final String? url = photo.url;
+    if (url != null && url.isNotEmpty) {
+      return Image.network(
+        url,
+        fit: BoxFit.cover,
+        loadingBuilder: (
+          BuildContext context,
+          Widget child,
+          ImageChunkEvent? progress,
+        ) {
+          if (progress == null) return child;
+          return Container(
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+            alignment: Alignment.center,
+            child: const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+          );
+        },
+        errorBuilder: (BuildContext _, Object _, StackTrace? _) => _sampleCard(),
+      );
+    }
+    return _sampleCard();
+  }
+
+  /// 실제 사진이 없을 때 쓰는 그라데이션 샘플 카드
+  Widget _sampleCard() {
     final List<Color> palette =
         kPhotoPalettes[photo.paletteIndex % kPhotoPalettes.length];
     final IconData icon = kPhotoIcons[photo.paletteIndex % kPhotoIcons.length];
-
-    // [image_picker 연결 지점 2] --------------------------------------------
-    // 실제 사진을 붙일 때는 아래 Container(그라데이션) 자리를
-    //   ClipRRect(borderRadius: BorderRadius.circular(radius),
-    //     child: Image.file(File(photo.path!), width: size, height: size,
-    //                       fit: BoxFit.cover))
-    // 로 바꾸고 SitePhoto 에 path 필드를 추가하면 됩니다.
-    // ----------------------------------------------------------------------
-    final Widget thumb = Container(
-      width: size,
-      height: size,
+    return Container(
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(radius),
         gradient: LinearGradient(
           colors: palette,
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
       ),
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          Center(
-            child: Icon(icon, size: size * 0.3, color: Colors.white70),
-          ),
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(7, 12, 7, 6),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.vertical(bottom: Radius.circular(radius)),
-                gradient: const LinearGradient(
-                  colors: <Color>[Colors.transparent, Colors.black45],
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                ),
-              ),
-              child: Text(
-                photo.caption,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-          if (onDelete != null)
-            Positioned(
-              top: 4,
-              right: 4,
-              child: GestureDetector(
-                onTap: onDelete,
-                child: Container(
-                  padding: const EdgeInsets.all(3),
-                  decoration: const BoxDecoration(
-                    color: Colors.black45,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.close_rounded, size: 13, color: Colors.white),
-                ),
-              ),
-            ),
-        ],
+      child: Center(
+        child: Icon(icon, size: size.isFinite ? size * 0.3 : 48, color: Colors.white70),
       ),
     );
-
-    if (onTap == null) return thumb;
-    return GestureDetector(onTap: onTap, child: thumb);
   }
 }
 
@@ -5232,6 +5420,11 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
   // 사진
   final List<SitePhoto> _photos = <SitePhoto>[];
   int _photoSeed = 0;
+  bool _pickingPhotos = false;
+  bool _saving = false;
+
+  /// 사진 업로드 진행률 (0~1). 업로드 중이 아니면 null.
+  double? _uploadProgress;
 
   // 메모
   final TextEditingController _memoController = TextEditingController();
@@ -5253,9 +5446,10 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
   }
 
   void _showSnack(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
-    );
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    // 이전 안내가 남아 있으면 지우고 바로 새 안내를 보여 줍니다.
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(content: Text(message)));
   }
 
   // ── 날짜 선택 ───────────────────────────────────────────────────────────────
@@ -5338,75 +5532,121 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
     });
   }
 
-  // ── 샘플 현장 사진 추가 ─────────────────────────────────────────────────────
-  Future<void> _addSamplePhoto() async {
-    // [image_picker 연결 지점 1] ---------------------------------------------
-    // 실제 카메라/갤러리 연동으로 바꾸려면
-    //   1) pubspec.yaml dependencies 에 image_picker 추가
-    //   2) import 'package:image_picker/image_picker.dart';
-    //   3) 아래 주석을 풀고 샘플 사진 추가 코드를 지우면 됩니다.
-    //
-    //   final ImagePicker picker = ImagePicker();
-    //   final XFile? file = await picker.pickImage(source: ImageSource.camera);
-    //   if (file == null) return;
-    //   setState(() {
-    //     _photos.add(SitePhoto(
-    //       id: AppScope.read(context).nextPhotoId(),
-    //       caption: '현장 사진 ${_photos.length + 1}',
-    //       paletteIndex: _photoSeed++,
-    //       path: file.path,   // SitePhoto 에 path 필드 추가
-    //     ));
-    //   });
-    // ------------------------------------------------------------------------
-    setState(() {
-      final String caption =
-          kSamplePhotoCaptions[_photoSeed % kSamplePhotoCaptions.length];
-      _photos.add(
-        SitePhoto(
-          id: widget.state.nextPhotoId(),
-          caption: caption,
-          paletteIndex: _photoSeed,
-        ),
-      );
-      _photoSeed++;
-    });
-    _showSnack('샘플 현장 사진이 추가되었습니다. (image_picker 연결 지점은 코드 주석 참고)');
+  // ── 현장 사진 추가 — 웹은 파일 선택, 모바일은 갤러리 ─────────────────────
+  Future<void> _addPhotos() async {
+    if (_pickingPhotos || _saving) return;
+    setState(() => _pickingPhotos = true);
+    try {
+      final List<XFile> files = await PhotoPickerService.pickImages();
+      if (files.isEmpty || !mounted) return;
+
+      final List<SitePhoto> added = <SitePhoto>[];
+      for (final XFile file in files) {
+        final Uint8List bytes = await file.readAsBytes();
+        if (bytes.isEmpty) continue;
+        added.add(
+          SitePhoto(
+            id: widget.state.nextPhotoId(),
+            caption: _photoCaption(file.name, _photos.length + added.length + 1),
+            paletteIndex: _photoSeed++,
+            bytes: bytes,
+          ),
+        );
+      }
+      if (!mounted) return;
+      if (added.isEmpty) {
+        _showSnack('읽을 수 있는 사진이 없습니다. 다른 사진을 골라 주세요.');
+        return;
+      }
+      setState(() => _photos.addAll(added));
+      // 첨부 결과는 썸네일과 "N장 첨부됨" 문구로 바로 보이므로
+      // 하단 안내(저장 버튼을 가리는 스낵바)는 띄우지 않습니다.
+      return;
+    } catch (error) {
+      if (!mounted) return;
+      _showSnack('사진을 불러오지 못했습니다. 다시 시도해 주세요.');
+    } finally {
+      if (mounted) setState(() => _pickingPhotos = false);
+    }
   }
 
-  // ── 일지 저장 ───────────────────────────────────────────────────────────────
-  void _saveLog(AppState state) {
+  /// 사진 설명 — 파일 이름에서 확장자를 뗀 값, 없으면 "현장 사진 N"
+  String _photoCaption(String fileName, int index) {
+    final String base = fileName.split('/').last.split('\\').last;
+    final int dot = base.lastIndexOf('.');
+    final String name = (dot > 0 ? base.substring(0, dot) : base).trim();
+    if (name.isEmpty) return '현장 사진 $index';
+    return name.length > 24 ? name.substring(0, 24) : name;
+  }
+
+  /// 첨부한 사진 미리보기 — 탭하면 크게 봅니다.
+  void _showPhotoPreview(SitePhoto photo) {
+    showSitePhotoViewer(context, photo);
+  }
+
+  // ── 일지 저장 (사진이 있으면 Storage 업로드 후 저장) ───────────────────────
+  Future<void> _saveLog(AppState state) async {
+    if (_saving) return;
     final Project? project = state.projectById(widget.projectId);
     if (project == null) {
       _showSnack('현장 정보를 찾을 수 없습니다. 목록으로 돌아가 다시 선택해 주세요.');
       return;
     }
 
-    state.addSiteLog(
-      projectId: project.id,
-      date: _date,
-      workerCount: _workerCount,
-      workerNames: List<String>.from(_workerNames),
-      materials: List<MaterialUsage>.from(_materials),
-      photos: List<SitePhoto>.from(_photos),
-      memo: _memoController.text.trim(),
-    );
-
+    final bool willUpload = state.isCloudSession &&
+        _photos.any((SitePhoto p) => p.bytes != null);
     setState(() {
-      // 현장과 날짜는 유지하고 내용만 비웁니다 (연속 작성 편의)
-      _workerCount = 1;
-      _workerNames.clear();
-      _workerNameController.clear();
-      _materials.clear();
-      _materialNameController.clear();
-      _quantityController.clear();
-      _photos.clear();
-      _photoSeed = 0;
-      _memoController.clear();
-      // 다음 일지를 위해 그 현장의 배정 인원을 다시 기본값으로
-      _applyAssignedWorkers(project);
+      _saving = true;
+      _uploadProgress = willUpload ? 0 : null;
     });
 
-    _showSnack('일지가 저장되었습니다. 관리자 모드 대시보드에 바로 반영됐어요.');
+    try {
+      await state.addSiteLogWithPhotoUpload(
+        projectId: project.id,
+        date: _date,
+        workerCount: _workerCount,
+        workerNames: List<String>.from(_workerNames),
+        materials: List<MaterialUsage>.from(_materials),
+        photos: List<SitePhoto>.from(_photos),
+        memo: _memoController.text.trim(),
+        onUploadProgress: (double fraction) {
+          if (!mounted) return;
+          setState(() => _uploadProgress = fraction);
+        },
+      );
+
+      if (!mounted) return;
+      setState(() {
+        // 현장과 날짜는 유지하고 내용만 비웁니다 (연속 작성 편의)
+        _workerCount = 1;
+        _workerNames.clear();
+        _workerNameController.clear();
+        _materials.clear();
+        _materialNameController.clear();
+        _quantityController.clear();
+        _photos.clear();
+        _photoSeed = 0;
+        _memoController.clear();
+        // 다음 일지를 위해 그 현장의 배정 인원을 다시 기본값으로
+        _applyAssignedWorkers(project);
+      });
+
+      _showSnack('일지가 저장되었습니다. 관리자 모드 대시보드에 바로 반영됐어요.');
+    } on CloudException catch (error) {
+      // Storage 미사용 설정 · 권한 오류 등 — 한국어 안내 문구 그대로 보여 줍니다.
+      if (!mounted) return;
+      _showSnack(error.message);
+    } catch (error) {
+      if (!mounted) return;
+      _showSnack('일지 저장 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _uploadProgress = null;
+        });
+      }
+    }
   }
 
   @override
@@ -5842,7 +6082,9 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                 trailing: _photos.isEmpty
                     ? null
                     : TextButton(
-                        onPressed: () => setState(() => _photos.clear()),
+                        onPressed: _saving
+                            ? null
+                            : () => setState(() => _photos.clear()),
                         child: const Text('전체 삭제'),
                       ),
               ),
@@ -5855,9 +6097,13 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                     for (final SitePhoto photo in _photos)
                       PhotoThumb(
                         photo: photo,
-                        onDelete: () {
-                          setState(() => _photos.remove(photo));
-                        },
+                        size: 96,
+                        onTap: () => _showPhotoPreview(photo),
+                        onDelete: _saving || _pickingPhotos
+                            ? null
+                            : () {
+                                setState(() => _photos.remove(photo));
+                              },
                       ),
                   ],
                 ),
@@ -5866,9 +6112,16 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
-                  onPressed: _addSamplePhoto,
-                  icon: const Icon(Icons.add_a_photo_outlined, size: 19),
-                  label: const Text('현장 사진 추가'),
+                  key: const Key('site-log-add-photo'),
+                  onPressed: _saving || _pickingPhotos ? null : _addPhotos,
+                  icon: _pickingPhotos
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.add_a_photo_outlined, size: 19),
+                  label: Text(_pickingPhotos ? '사진 불러오는 중…' : '사진 추가'),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
@@ -5880,7 +6133,7 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                '지금은 샘플 사진으로 동작합니다. 실제 카메라/갤러리는 image_picker 를 붙이는 위치가 코드에 주석으로 표시되어 있습니다.',
+                '웹에서는 파일 선택 창, 휴대폰에서는 갤러리가 열립니다. 여러 장을 한 번에 고를 수 있고, 사진은 일지를 저장할 때 업로드됩니다.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                   fontSize: 11.5,
@@ -5916,9 +6169,16 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
 
         // ── 저장 ──────────────────────────────────────────────────────────
         FilledButton.icon(
-          onPressed: () => _saveLog(state),
-          icon: const Icon(Icons.save_rounded, size: 20),
-          label: const Text('일지 저장'),
+          key: const Key('site-log-save'),
+          onPressed: _saving ? null : () => _saveLog(state),
+          icon: _saving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.save_rounded, size: 20),
+          label: Text(_saving ? '저장 중…' : '일지 저장'),
           style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(54),
             shape: RoundedRectangleBorder(
@@ -5928,6 +6188,25 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                 const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
           ),
         ),
+        if (_saving && _uploadProgress != null) ...<Widget>[
+          const SizedBox(height: 10),
+          LinearProgressIndicator(
+            value: _uploadProgress == 0 ? null : _uploadProgress,
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(99),
+          ),
+          const SizedBox(height: 6),
+          Center(
+            child: Text(
+              '사진 업로드 중 ${((_uploadProgress ?? 0) * 100).round()}%',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w600,
+                fontSize: 11.5,
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
         Center(
           child: Text(
@@ -6310,6 +6589,8 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
                   log: log,
                   project: state.projectById(log.projectId),
                   onTap: () => _showLogDetail(context, state, log),
+                  onPhotoTap: (SitePhoto photo) =>
+                      showSitePhotoViewer(context, photo),
                 ),
               ),
             const SizedBox(height: 8),
@@ -6583,7 +6864,7 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
                         PhotoThumb(
                           photo: photo,
                           size: 96,
-                          onTap: () => _showPhotoViewer(sheetContext, photo),
+                          onTap: () => showSitePhotoViewer(sheetContext, photo),
                         ),
                     ],
                   ),
@@ -6633,58 +6914,70 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     );
   }
 
-  void _showPhotoViewer(BuildContext context, SitePhoto photo) {
-    showDialog<void>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        final ThemeData theme = Theme.of(dialogContext);
-        return Dialog(
-          insetPadding: const EdgeInsets.all(24),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                AspectRatio(
+}
+
+/// 현장 사진 크게 보기 — 어느 화면에서든 같은 다이얼로그를 씁니다.
+/// (사진이 있으면 실제 사진, 없으면 샘플 카드가 보입니다)
+void showSitePhotoViewer(BuildContext context, SitePhoto photo) {
+  showDialog<void>(
+    context: context,
+    builder: (BuildContext dialogContext) {
+      final ThemeData theme = Theme.of(dialogContext);
+      return Dialog(
+        insetPadding: const EdgeInsets.all(20),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 420),
+                child: AspectRatio(
                   aspectRatio: 4 / 3,
-                  child: PhotoThumb(
-                    photo: photo,
-                    size: double.infinity,
-                    radius: 14,
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 4,
+                    child: PhotoThumb(
+                      photo: photo,
+                      size: double.infinity,
+                      radius: 14,
+                    ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                Text(
-                  photo.caption,
-                  style: theme.textTheme.titleSmall
-                      ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                photo.caption.isEmpty ? '현장 사진' : photo.caption,
+                style: theme.textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                photo.hasImage
+                    ? '사진을 두 손가락으로 벌리면 크게 볼 수 있습니다.'
+                    : '샘플 사진입니다. 현장 일지에 실제 사진을 첨부하면 그 사진이 표시됩니다.',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '샘플 사진입니다. image_picker 연결 후에는 실제 촬영 사진이 표시됩니다.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text('닫기'),
                 ),
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: const Text('닫기'),
-                  ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        );
-      },
-    );
-  }
+        ),
+      );
+    },
+  );
 }
 
 /// 대시보드 피드의 일지 카드
@@ -6694,11 +6987,15 @@ class LogFeedCard extends StatelessWidget {
     required this.log,
     required this.project,
     required this.onTap,
+    this.onPhotoTap,
   });
 
   final SiteLog log;
   final Project? project;
   final VoidCallback onTap;
+
+  /// 사진 썸네일을 눌렀을 때 — 크게 보기
+  final void Function(SitePhoto photo)? onPhotoTap;
 
   @override
   Widget build(BuildContext context) {
@@ -6800,6 +7097,9 @@ class LogFeedCard extends StatelessWidget {
                   photo: log.photos[index],
                   size: 64,
                   radius: 12,
+                  onTap: onPhotoTap == null
+                      ? null
+                      : () => onPhotoTap!(log.photos[index]),
                 ),
               ),
             ),
