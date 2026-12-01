@@ -162,6 +162,9 @@ companies/{companyId}/daily_logs/{logId}/photos/{photoId}
   둘 다 없으면 예전처럼 팔레트 샘플 카드를 그립니다. 예전 문서(`photos` 배열 · `photoUrls` 만 있는 일지)도 그대로 열립니다.
 - 데모 체험은 Firestore 에 쓰지 않고 메모리 바이트로만 미리보기합니다.
 - Firestore 오류는 한국어로 안내합니다(권한 · 문서 크기 1MB 초과 · 네트워크 · 무료 사용량 초과 등).
+- 무료(Spark) 요금제 한도 참고: 저장 1GiB · 하루 읽기 5만 건 · 쓰기 2만 건. 사진 1장이 약 250KB(base64 문서 약 340KB)
+  이므로 **약 3,000장**까지 저장할 수 있고, 한 번에 일지 1건 + 사진 N장이면 N+1번 쓰기가 소모됩니다.
+  사진을 많이 쓰게 되면 Blaze(종량제) 전환 또는 Storage 사용을 검토하세요.
 
 - 직원 목록: `users` 컬렉션에서 `where('companyId', isEqualTo: companyId)` 구독
 - 직원 가입: `companies` 컬렉션에서 `where('code', isEqualTo: ...)` 로 업체 확인 후 가입
