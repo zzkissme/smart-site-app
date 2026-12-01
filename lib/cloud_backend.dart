@@ -631,7 +631,7 @@ String friendlyStorageError(Object error) {
             detail.toLowerCase().contains('bucket')) {
           return 'Firebase Storage 가 아직 사용 설정되지 않았거나 버킷 주소가 다릅니다. Firebase 콘솔 > Storage 에서 시작하기를 눌러 주세요. (unknown/404)';
         }
-        return '사진 업로드 중 알 수 없는 오류가 생겼습니다. (unknown) $detail';
+        return '사진 업로드 중 알 수 없는 오류가 생겼습니다. Firebase 콘솔에서 Storage 사용 설정과 보안 규칙을 확인해 주세요. (unknown) $detail';
       default:
         return '사진 업로드 중 문제가 생겼습니다. (${error.code})';
     }
