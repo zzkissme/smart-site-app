@@ -77,6 +77,7 @@ class CloudAccount {
     required this.role,
     required this.companyId,
     this.jobTitle = '',
+    this.hasAdminAccess = false,
   });
 
   final String uid;
@@ -88,7 +89,14 @@ class CloudAccount {
   final String companyId;
   final String jobTitle;
 
+  /// 사업자가 직원에게 준 관리자 권한 (users/{uid}.hasAdminAccess)
+  /// — 사업자는 이 값과 관계없이 항상 관리자 화면을 씁니다.
+  final bool hasAdminAccess;
+
   bool get isOwner => role == 'owner';
+
+  /// 관리자 화면(대시보드 · 직원 출근 · 프로젝트)을 쓸 수 있는 계정인지
+  bool get canUseAdminWorkspace => isOwner || hasAdminAccess;
 }
 
 /// 로그인 · 가입 결과 — 계정과 그 계정이 속한 업체
@@ -305,6 +313,8 @@ class CloudBackend {
         'role': 'owner',
         'companyId': companyRef.id,
         'jobTitle': '',
+        // 사업자는 항상 관리자 화면을 씁니다. (직원 권한 설정 화면의 배지도 이 값을 봅니다)
+        'hasAdminAccess': true,
         'createdAt': Timestamp.fromDate(now),
       });
       return CloudSession(
@@ -314,6 +324,7 @@ class CloudBackend {
           name: ownerName,
           role: 'owner',
           companyId: companyRef.id,
+          hasAdminAccess: true,
         ),
         company: CloudCompany(
           id: companyRef.id,
@@ -371,6 +382,8 @@ class CloudBackend {
         'role': 'employee',
         'companyId': company.id,
         'jobTitle': jobTitle,
+        // 새로 가입한 직원은 관리자 권한 없이 시작합니다. (사업자가 권한 설정에서 켜 줍니다)
+        'hasAdminAccess': false,
         'createdAt': Timestamp.fromDate(DateTime.now()),
       });
     } catch (error) {
@@ -450,6 +463,7 @@ class CloudBackend {
     required void Function(List<Map<String, dynamic>> rows) onProjects,
     required void Function(List<Map<String, dynamic>> rows) onAttendance,
     required void Function(List<Map<String, dynamic>> rows) onDailyLogs,
+    void Function(Map<String, dynamic> data)? onSelfAccount,
     void Function(Object error)? onError,
   }) {
     final DocumentReference<Map<String, dynamic>> companyRef =
@@ -479,10 +493,42 @@ class CloudBackend {
       _db.collection('users').where('companyId', isEqualTo: companyId),
       onUsers,
     );
+    // 지금 로그인한 사람의 users/{uid} 한 건을 따로 구독합니다.
+    // 사업자가 '권한 설정'에서 관리자 권한을 켜 주면, 직원 앱이 새로고침 · 재로그인
+    // 없이 바로 그 변화를 받아 상단의 [직원 모드 / 관리자 모드] 전환 탭을 엽니다.
+    final String? selfUid = _auth.currentUser?.uid;
+    if (selfUid != null && onSelfAccount != null) {
+      subscriptions.add(
+        _db.collection('users').doc(selfUid).snapshots().listen(
+          (DocumentSnapshot<Map<String, dynamic>> snapshot) {
+            final Map<String, dynamic>? data = snapshot.data();
+            if (data != null) onSelfAccount(data);
+          },
+          onError: onError,
+        ),
+      );
+    }
     subscribe(companyRef.collection('projects'), onProjects);
     subscribe(companyRef.collection('attendance'), onAttendance);
     subscribe(companyRef.collection('daily_logs'), onDailyLogs);
     return subscriptions;
+  }
+
+  /// 직원의 관리자 권한을 켜고 끕니다 — users/{uid}.hasAdminAccess 만 바꿉니다.
+  ///
+  /// role 은 'employee' 그대로 두므로 그 직원은 회사 직원 목록(출근 체크 ·
+  /// 프로젝트 인원 배정)에 계속 남고, 관리자 화면도 함께 쓸 수 있게 됩니다.
+  Future<void> setAdminAccess({
+    required String uid,
+    required bool hasAdminAccess,
+  }) {
+    if (uid.isEmpty) {
+      throw const CloudException('missing-uid', '권한을 바꿀 직원 계정을 찾지 못했습니다.');
+    }
+    return _db.collection('users').doc(uid).set(
+      <String, dynamic>{'hasAdminAccess': hasAdminAccess},
+      SetOptions(merge: true),
+    );
   }
 
   // ── 쓰기 ───────────────────────────────────────────────────────────────────
@@ -660,6 +706,7 @@ class CloudBackend {
       role: (data['role'] as String?) ?? 'employee',
       companyId: (data['companyId'] as String?) ?? '',
       jobTitle: (data['jobTitle'] as String?) ?? '',
+      hasAdminAccess: data['hasAdminAccess'] == true,
     );
   }
 

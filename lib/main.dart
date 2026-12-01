@@ -680,6 +680,7 @@ class Account {
     required this.companyId,
     this.jobTitle = '',
     this.isDemo = false,
+    this.hasAdminAccess = false,
   });
 
   final String id;
@@ -695,6 +696,56 @@ class Account {
 
   /// 데모 체험용 계정인지 — 체험 계정에서만 직원/관리자 화면을 오갈 수 있습니다.
   final bool isDemo;
+
+  /// 사업자가 이 직원에게 준 관리자 권한 (Firestore users/{uid}.hasAdminAccess)
+  /// — 사업자(role.isOwner)는 이 값과 상관없이 항상 관리자 화면을 씁니다.
+  final bool hasAdminAccess;
+
+  /// 관리자 화면(대시보드 · 직원 출근 · 프로젝트)을 쓸 수 있는 계정인지
+  bool get canUseAdminWorkspace => role.isOwner || hasAdminAccess;
+
+  /// 관리자 권한만 바꾼 새 계정 값 (권한 설정에서 즉시 반영할 때 씁니다)
+  Account copyWith({bool? hasAdminAccess}) => Account(
+        id: id,
+        loginId: loginId,
+        name: name,
+        role: role,
+        companyId: companyId,
+        jobTitle: jobTitle,
+        isDemo: isDemo,
+        hasAdminAccess: hasAdminAccess ?? this.hasAdminAccess,
+      );
+}
+
+/// 업체 구성원 한 명 — '직원 관리자 권한 설정' 화면의 한 줄.
+///
+/// [uid] 는 Firestore users/{uid} 문서 id 입니다. (데모 · 인메모리 모드에서는
+/// 메모리 안의 계정 id, 계정 없이 명단에만 있는 직원은 `local:이름`)
+class CompanyMember {
+  const CompanyMember({
+    required this.uid,
+    required this.name,
+    required this.email,
+    required this.jobTitle,
+    required this.isOwner,
+    required this.hasAdminAccess,
+  });
+
+  final String uid;
+  final String name;
+  final String email;
+  final String jobTitle;
+  final bool isOwner;
+  final bool hasAdminAccess;
+
+  /// 관리자 화면을 쓸 수 있는지 (사업자이거나 권한을 받은 직원)
+  bool get canUseAdminWorkspace => isOwner || hasAdminAccess;
+
+  /// 목록에 보여 줄 직책 — 사업자는 '사업자'
+  String get roleLabel {
+    if (isOwner) return '사업자';
+    return jobTitle.isEmpty ? '직원' : jobTitle;
+  }
 }
 
 /// 가입 결과 — 실패하면 [error] 에 안내 문구가 담깁니다.
@@ -767,6 +818,12 @@ class AppState extends ChangeNotifier {
   final Map<String, List<SitePhoto>> _logPhotoCache =
       <String, List<SitePhoto>>{};
 
+  /// Firestore users 컬렉션에서 읽은 우리 업체 구성원 (권한 설정 화면 목록)
+  final List<CompanyMember> _cloudMembers = <CompanyMember>[];
+
+  /// 인메모리(데모 · 테스트) 모드에서 계정 없이 명단에만 있는 직원의 관리자 권한
+  final Map<String, bool> _localAdminAccess = <String, bool>{};
+
   /// 지금 사진을 읽는 중인 일지 id (같은 일지에 중복 요청 방지)
   final Set<String> _logPhotosLoading = <String>{};
 
@@ -815,6 +872,13 @@ class AppState extends ChangeNotifier {
 
   /// 체험 계정으로 들어와 있는지 — 직원/관리자 화면 전환 허용 여부에 씁니다.
   bool get isDemoSession => _currentAccount?.isDemo ?? false;
+
+  /// 지금 로그인한 사람이 관리자 화면을 쓸 수 있는지
+  /// (사업자이거나, 사업자에게 관리자 권한을 받은 직원)
+  bool get canUseAdminWorkspace => _currentAccount?.canUseAdminWorkspace ?? false;
+
+  /// 직원 관리자 권한 설정을 바꿀 수 있는 사람인지 — 사업자만 가능합니다.
+  bool get canManageAdminPermissions => _currentAccount?.role.isOwner ?? false;
 
   Company? get currentCompany {
     final Account? account = _currentAccount;
@@ -1183,6 +1247,7 @@ class AppState extends ChangeNotifier {
         role: c.isOwner ? UserRole.owner : UserRole.employee,
         companyId: c.companyId,
         jobTitle: c.jobTitle,
+        hasAdminAccess: c.hasAdminAccess,
       );
 
   String _cloudMessageOf(Object error) {
@@ -1196,6 +1261,7 @@ class AppState extends ChangeNotifier {
     }
     _cloudSubscriptions.clear();
     _liveCompanyId = null;
+    _cloudMembers.clear();
     _logPhotoCache.clear();
     _logPhotosLoading.clear();
   }
@@ -1214,6 +1280,7 @@ class AppState extends ChangeNotifier {
         onProjects: _applyCloudProjects,
         onAttendance: _applyCloudAttendance,
         onDailyLogs: _applyCloudLogs,
+        onSelfAccount: _applySelfAccount,
         onError: (Object error) {
           cloudMessage = _cloudMessageOf(error);
           debugPrint('Firestore 구독 오류: $error');
@@ -1224,20 +1291,74 @@ class AppState extends ChangeNotifier {
   }
 
   /// 직원 명단 — users 컬렉션 중 role: employee (관리자 계정은 제외)
+  ///
+  /// 관리자 권한을 받은 직원(hasAdminAccess: true)도 role 은 employee 그대로라
+  /// 출근 체크 · 프로젝트 인원 배정 명단에 계속 남습니다.
   void _applyCloudUsers(List<Map<String, dynamic>> rows) {
     final List<Employee> list = <Employee>[];
+    final List<CompanyMember> members = <CompanyMember>[];
     for (final Map<String, dynamic> row in rows) {
-      if ((row['role'] as String?) != 'employee') continue;
       final String name = (row['name'] as String?) ?? '';
+      final bool isOwner = (row['role'] as String?) == 'owner';
+      if (name.isNotEmpty) {
+        members.add(
+          CompanyMember(
+            uid: (row['id'] as String?) ?? '',
+            name: name,
+            email: (row['email'] as String?) ?? '',
+            jobTitle: (row['jobTitle'] as String?) ?? '',
+            isOwner: isOwner,
+            hasAdminAccess: isOwner || row['hasAdminAccess'] == true,
+          ),
+        );
+      }
+      if (isOwner) continue;
       if (name.isEmpty) continue;
       final String title = (row['jobTitle'] as String?) ?? '';
       list.add(Employee(name: name, role: title.isEmpty ? '직원' : title));
     }
     list.sort((Employee a, Employee b) => a.name.compareTo(b.name));
+    members.sort(_compareMembers);
     _workspace.employees
       ..clear()
       ..addAll(list);
+    _cloudMembers
+      ..clear()
+      ..addAll(members);
+    _syncCurrentAccountFromMembers();
     notifyListeners();
+  }
+
+  /// 지금 로그인한 사람의 users/{uid} 문서 변화 — 관리자 권한이 바뀌면
+  /// 새로고침 · 재로그인 없이 앱 상단의 [직원 모드 / 관리자 모드] 탭이 열립니다.
+  void _applySelfAccount(Map<String, dynamic> data) {
+    final Account? account = _currentAccount;
+    if (account == null) return;
+    if ((data['uid'] as String?) != account.id) return;
+    final bool hasAdminAccess = account.role.isOwner || data['hasAdminAccess'] == true;
+    if (hasAdminAccess == account.hasAdminAccess) return;
+    _currentAccount = account.copyWith(hasAdminAccess: hasAdminAccess);
+    notifyListeners();
+  }
+
+  /// 구독으로 받은 구성원 목록에서 지금 로그인한 계정의 관리자 권한을 맞춥니다.
+  void _syncCurrentAccountFromMembers() {
+    final Account? account = _currentAccount;
+    if (account == null) return;
+    for (final CompanyMember member in _cloudMembers) {
+      if (member.uid != account.id) continue;
+      final bool allowed = account.role.isOwner || member.hasAdminAccess;
+      if (allowed != account.hasAdminAccess) {
+        _currentAccount = account.copyWith(hasAdminAccess: allowed);
+      }
+      return;
+    }
+  }
+
+  static int _compareMembers(CompanyMember a, CompanyMember b) {
+    // 사업자를 먼저, 그다음에는 이름 순서로
+    if (a.isOwner != b.isOwner) return a.isOwner ? -1 : 1;
+    return a.name.compareTo(b.name);
   }
 
   void _applyCloudProjects(List<Map<String, dynamic>> rows) {
@@ -1490,6 +1611,131 @@ class AppState extends ChangeNotifier {
   List<SiteLog> get logs => _workspace.logs;
   List<AttendanceRecord> get attendance => _workspace.attendance;
   List<Employee> get employees => _workspace.employees;
+
+  // ── 구성원 · 직원 관리자 권한 설정 ──────────────────────────────────────────
+
+  /// 우리 업체 구성원 목록 — '직원 관리자 권한 설정' 화면이 씁니다.
+  ///
+  /// Firestore 로 로그인한 실행에서는 users 컬렉션 실시간 구독 결과를 쓰고,
+  /// 데모 · 인메모리 모드에서는 메모리에 있는 계정과 직원 명단으로 만듭니다.
+  List<CompanyMember> get companyMembers {
+    if (isCloudSession) {
+      return List<CompanyMember>.unmodifiable(_cloudMembers);
+    }
+    return List<CompanyMember>.unmodifiable(_localMembers());
+  }
+
+  /// 권한 설정 화면에 보여 줄 직원 (사업자 자신은 제외)
+  List<CompanyMember> get employeesForPermission => companyMembers
+      .where((CompanyMember m) => !m.isOwner)
+      .toList(growable: false);
+
+  /// 인메모리 모드의 구성원 목록 — 계정이 있는 사람은 계정 정보로,
+  /// 명단에만 있는 직원(데모 업체의 다른 직원 등)은 이름으로 한 줄을 만듭니다.
+  List<CompanyMember> _localMembers() {
+    final Account? me = _currentAccount;
+    if (me == null) return const <CompanyMember>[];
+    final List<CompanyMember> members = <CompanyMember>[];
+    final Set<String> seen = <String>{};
+    for (final Account a in accounts) {
+      if (a.companyId != me.companyId) continue;
+      seen.add(a.name);
+      members.add(
+        CompanyMember(
+          uid: a.id,
+          name: a.name,
+          email: a.loginId,
+          jobTitle: a.jobTitle,
+          isOwner: a.role.isOwner,
+          hasAdminAccess: a.role.isOwner || a.hasAdminAccess,
+        ),
+      );
+    }
+    for (final Employee e in _workspace.employees) {
+      if (seen.contains(e.name)) continue;
+      final String uid = 'local:${e.name}';
+      members.add(
+        CompanyMember(
+          uid: uid,
+          name: e.name,
+          email: '',
+          jobTitle: e.role == '직원' ? '' : e.role,
+          isOwner: false,
+          hasAdminAccess: _localAdminAccess[uid] ?? false,
+        ),
+      );
+    }
+    members.sort(_compareMembers);
+    return members;
+  }
+
+  /// 직원의 관리자 권한을 켜고 끕니다.
+  ///
+  /// · Firestore 로그인: users/{uid}.hasAdminAccess 를 바로 저장합니다.
+  /// · 데모 · 인메모리: 메모리의 계정 값만 바꿉니다.
+  /// · role 은 employee 그대로라 그 직원은 직원 명단에 계속 남습니다.
+  /// 실패하면 바꾸기 전 값으로 되돌리고 화면에 보여 줄 안내 문구를 돌려줍니다.
+  Future<String?> setMemberAdminAccess(
+    String uid, {
+    required bool hasAdminAccess,
+  }) async {
+    final CompanyMember? before = _memberByUid(uid);
+    if (before == null) return '변경할 직원을 찾지 못했습니다.';
+    if (before.isOwner) return '사업자 계정의 권한은 바꿀 수 없습니다.';
+
+    _applyAdminAccessLocally(uid, hasAdminAccess);
+    notifyListeners();
+
+    if (!isCloudSession) return null;
+
+    try {
+      await _cloud!.setAdminAccess(uid: uid, hasAdminAccess: hasAdminAccess);
+      return null;
+    } catch (error) {
+      // 저장하지 못했으면 화면을 원래 상태로 되돌립니다.
+      _applyAdminAccessLocally(uid, !hasAdminAccess);
+      cloudMessage = _cloudMessageOf(error);
+      notifyListeners();
+      return cloudMessage;
+    }
+  }
+
+  CompanyMember? _memberByUid(String uid) {
+    for (final CompanyMember m in companyMembers) {
+      if (m.uid == uid) return m;
+    }
+    return null;
+  }
+
+  void _applyAdminAccessLocally(String uid, bool hasAdminAccess) {
+    // 인메모리 구독 목록이 남아 있으면 그 줄도 함께 맞춥니다.
+    final int index = _cloudMembers.indexWhere((CompanyMember m) => m.uid == uid);
+    if (index >= 0) {
+      final CompanyMember m = _cloudMembers[index];
+      _cloudMembers[index] = CompanyMember(
+        uid: m.uid,
+        name: m.name,
+        email: m.email,
+        jobTitle: m.jobTitle,
+        isOwner: m.isOwner,
+        hasAdminAccess: hasAdminAccess,
+      );
+    }
+
+    // 계정이 있는 직원이면 그 계정 값을 바꿉니다. (지금 로그인한 사람 포함)
+    for (int i = 0; i < accounts.length; i++) {
+      if (accounts[i].id != uid) continue;
+      if (accounts[i].role.isOwner) return;
+      accounts[i] = accounts[i].copyWith(hasAdminAccess: hasAdminAccess);
+      if (_currentAccount?.id == uid) {
+        _currentAccount = accounts[i];
+      }
+      return;
+    }
+
+    // 계정 없이 명단에만 있는 직원 (데모 업체 등)
+    _localAdminAccess[uid] = hasAdminAccess;
+  }
 
   // ── 조회 ────────────────────────────────────────────────────────────────────
 
@@ -2781,13 +3027,17 @@ class AuthGate extends StatelessWidget {
 
     // 계정이 바뀌면 셸 상태(선택 탭 · 모드)를 새로 시작합니다.
     //
-    // 직원/관리자 전환은 **데모 사업자 계정에서만** 엽니다.
-    // 데모 직원(김민수)이든 실제 가입한 직원이든 직원 계정에는 관리자 화면으로
-    // 넘어갈 길이 없어야 하므로, 역할까지 함께 봅니다.
+    // 직원/관리자 전환 탭은
+    //   · 데모 사업자 계정(체험용)
+    //   · 사업자가 관리자 권한을 준 직원 (hasAdminAccess)
+    // 에게 열립니다. 일반 직원은 직원 화면만 보입니다.
+    // 사업자(role.isOwner)는 관리자 화면만 쓰므로, 지금처럼 역할 안내 줄을 보여 주고
+    // 대신 '직원 관리자 권한 설정' 으로 직원 권한을 관리합니다.
+    final bool isOwner = account.role.isOwner;
     return RootShell(
       key: ValueKey<String>(account.id),
-      initialMode: account.role.isOwner ? AppMode.admin : AppMode.employee,
-      allowModeSwitch: account.isDemo && account.role.isOwner,
+      initialMode: isOwner ? AppMode.admin : AppMode.employee,
+      allowModeSwitch: isOwner ? account.isDemo : account.hasAdminAccess,
     );
   }
 }
@@ -2879,11 +3129,20 @@ class _RootShellState extends State<RootShell> {
   /// IndexedStack 은 화면 5개를 모두 살려두므로,
   /// 모드를 오가도 입력 중이던 일지 내용이 사라지지 않습니다.
   /// (관리자 탭 0=대시보드, 1=직원 출근, 2=프로젝트 → 스택 2,3,4)
-  int get _stackIndex => _mode == AppMode.employee ? _employeeTab : 2 + _adminTab;
+  ///
+  /// 지금 그리고 있는 모드 — 전환 탭이 없는 계정(일반 직원 · 실제 사업자)은
+  /// 역할에 맞는 모드로만 그립니다. 사업자가 권한을 거둬 가도 관리자 화면에
+  /// 남지 않습니다.
+  AppMode get _activeMode =>
+      widget.allowModeSwitch ? _mode : widget.initialMode;
 
-  int get _navIndex => _mode == AppMode.employee ? _employeeTab : _adminTab;
+  int get _stackIndex =>
+      _activeMode == AppMode.employee ? _employeeTab : 2 + _adminTab;
 
-  bool get _showProjectFab => _mode == AppMode.admin && _adminTab == 2;
+  int get _navIndex => _activeMode == AppMode.employee ? _employeeTab : _adminTab;
+
+  bool get _showProjectFab =>
+      _activeMode == AppMode.admin && _adminTab == 2;
 
   @override
   Widget build(BuildContext context) {
@@ -2956,7 +3215,7 @@ class _RootShellState extends State<RootShell> {
                           icon: Icon(Icons.space_dashboard_outlined, size: 18),
                         ),
                       ],
-                      selected: <AppMode>{_mode},
+                      selected: <AppMode>{_activeMode},
                       onSelectionChanged: (Set<AppMode> selection) {
                         setState(() => _mode = selection.first);
                       },
@@ -2990,14 +3249,14 @@ class _RootShellState extends State<RootShell> {
         selectedIndex: _navIndex,
         onDestinationSelected: (int index) {
           setState(() {
-            if (_mode == AppMode.employee) {
+            if (_activeMode == AppMode.employee) {
               _employeeTab = index;
             } else {
               _adminTab = index;
             }
           });
         },
-        destinations: _mode == AppMode.employee
+        destinations: _activeMode == AppMode.employee
             ? const <NavigationDestination>[
                 NavigationDestination(
                   icon: Icon(Icons.fingerprint_outlined),
@@ -3124,10 +3383,20 @@ class _RoleBanner extends StatelessWidget {
 }
 
 /// 업체명 + 업체 코드 카드 (관리자 대시보드 상단 · 프로필 시트)
+///
+/// [onManagePermissions] 를 넘기면 카드 아래에 `직원 관리자 권한 설정` 버튼이
+/// 생깁니다. (사업자 계정에서만 넘깁니다)
 class CompanyCodeCard extends StatelessWidget {
-  const CompanyCodeCard({super.key, required this.company});
+  const CompanyCodeCard({
+    super.key,
+    required this.company,
+    this.onManagePermissions,
+  });
 
   final Company company;
+
+  /// '직원 관리자 권한 설정' 버튼을 눌렀을 때 — null 이면 버튼을 그리지 않습니다.
+  final VoidCallback? onManagePermissions;
 
   @override
   Widget build(BuildContext context) {
@@ -3141,84 +3410,110 @@ class CompanyCodeCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(20),
         border: Border.all(color: scheme.outlineVariant),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              color: scheme.primaryContainer,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(
-              Icons.apartment_rounded,
-              color: scheme.onPrimaryContainer,
-              size: 24,
-            ),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '우리 업체',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
-                  ),
+          Row(
+            children: <Widget>[
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(14),
                 ),
-                const SizedBox(height: 2),
-                Text(
-                  company.name,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Icon(
+                  Icons.apartment_rounded,
+                  color: scheme.onPrimaryContainer,
+                  size: 24,
                 ),
-                const SizedBox(height: 5),
-                Row(
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '업체 코드',
+                      '우리 업체',
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(width: 7),
-                    Flexible(
-                      child: Text(
-                        company.code,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: scheme.primary,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.8,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                    const SizedBox(height: 2),
+                    Text(
+                      company.name,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
                       ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 5),
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          '업체 코드',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(width: 7),
+                        Flexible(
+                          child: Text(
+                            company.code,
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.8,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
+              ),
+              IconButton(
+                onPressed: () => copyToClipboard(
+                  context,
+                  company.code,
+                  message: '업체 코드 ${company.code} 를 복사했습니다',
+                ),
+                icon: const Icon(Icons.copy_rounded, size: 18),
+                tooltip: '업체 코드 복사',
+                style: IconButton.styleFrom(
+                  backgroundColor: scheme.surfaceContainerHighest,
+                  foregroundColor: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
           ),
-          IconButton(
-            onPressed: () => copyToClipboard(
-              context,
-              company.code,
-              message: '업체 코드 ${company.code} 를 복사했습니다',
+          if (onManagePermissions != null) ...<Widget>[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              key: const Key('manage-permissions-button'),
+              onPressed: onManagePermissions,
+              icon: const Icon(Icons.admin_panel_settings_outlined, size: 18),
+              label: const Text('직원 관리자 권한 설정'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(42),
+                foregroundColor: scheme.primary,
+                side: BorderSide(color: scheme.primary.withAlpha(90)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                textStyle: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                ),
+              ),
             ),
-            icon: const Icon(Icons.copy_rounded, size: 18),
-            tooltip: '업체 코드 복사',
-            style: IconButton.styleFrom(
-              backgroundColor: scheme.surfaceContainerHighest,
-              foregroundColor: scheme.onSurfaceVariant,
-            ),
-          ),
+          ],
         ],
       ),
     );
@@ -3256,7 +3551,8 @@ class ProfileSheet extends StatelessWidget {
 
     final String roleText = account.role.isOwner
         ? '사업자 · 관리자'
-        : '직원${account.jobTitle.isEmpty ? '' : ' · ${account.jobTitle}'}';
+        : '직원${account.jobTitle.isEmpty ? '' : ' · ${account.jobTitle}'}'
+            '${account.hasAdminAccess ? ' · 관리자 권한' : ''}';
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -3345,7 +3641,7 @@ class ProfileSheet extends StatelessWidget {
             ),
             const SizedBox(height: 14),
             Text(
-              account.role.isOwner
+              account.canUseAdminWorkspace
                   ? '직원에게 업체 코드를 알려 주면 같은 업체로 가입할 수 있습니다.'
                   : '우리 업체 코드는 관리자에게 받으세요.',
               style: theme.textTheme.bodySmall?.copyWith(
@@ -3353,6 +3649,42 @@ class ProfileSheet extends StatelessWidget {
                 height: 1.4,
               ),
             ),
+            // ── 직원 관리자 권한 설정 (사업자만) ────────────────────────
+            if (state.canManageAdminPermissions) ...<Widget>[
+              Material(
+                color: scheme.primaryContainer.withAlpha(90),
+                borderRadius: BorderRadius.circular(14),
+                child: ListTile(
+                  key: const Key('profile-manage-permissions'),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  leading: Icon(
+                    Icons.admin_panel_settings_outlined,
+                    color: scheme.onPrimaryContainer,
+                  ),
+                  title: Text(
+                    '직원 관리자 권한 설정',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                  subtitle: Text(
+                    '직원에게 관리자 화면을 열어 줄 수 있습니다',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onPrimaryContainer.withAlpha(200),
+                    ),
+                  ),
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: scheme.onPrimaryContainer,
+                  ),
+                  onTap: () => showEmployeePermissionSheet(context, state),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             const SizedBox(height: 16),
             OutlinedButton.icon(
               onPressed: () {
@@ -3373,6 +3705,377 @@ class ProfileSheet extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// '직원 관리자 권한 설정' 바텀시트를 엽니다. — 사업자 계정에서만 엽니다.
+Future<void> showEmployeePermissionSheet(BuildContext context, AppState state) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * 0.85,
+    ),
+    builder: (BuildContext sheetContext) => EmployeePermissionSheet(state: state),
+  );
+}
+
+/// 직원 관리자 권한 설정 — 우리 업체 직원마다 관리자 권한 스위치를 켜고 끕니다.
+///
+/// · 사업자가 스위치를 켜면 그 직원은 직원 화면과 관리자 화면을 모두 쓸 수 있습니다.
+/// · 권한을 줘도 그 직원은 회사 직원 명단(출근 체크 · 프로젝트 인원 배정)에 그대로 남습니다.
+class EmployeePermissionSheet extends StatefulWidget {
+  const EmployeePermissionSheet({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  State<EmployeePermissionSheet> createState() =>
+      _EmployeePermissionSheetState();
+}
+
+class _EmployeePermissionSheetState extends State<EmployeePermissionSheet> {
+  /// 저장 중인 직원 uid — 그 줄의 스위치를 잠시 막습니다.
+  final Set<String> _saving = <String>{};
+
+  String? _status;
+  bool _statusIsError = false;
+
+  Future<void> _toggle(CompanyMember member, bool value) async {
+    if (_saving.contains(member.uid)) return;
+    setState(() {
+      _saving.add(member.uid);
+      _status = null;
+    });
+
+    final String? error = await widget.state.setMemberAdminAccess(
+      member.uid,
+      hasAdminAccess: value,
+    );
+
+    if (!mounted) return;
+    final String message = error ??
+        (value
+            ? '${member.name} 님에게 관리자 권한을 주었습니다. 이제 직원 모드와 관리자 모드를 오갈 수 있습니다.'
+            : '${member.name} 님의 관리자 권한을 껐습니다.');
+    setState(() {
+      _saving.remove(member.uid);
+      _statusIsError = error != null;
+      _status = message;
+    });
+
+    // 시트를 보고 있을 때는 위 상태 줄로, 다른 화면으로 나가도 알아보도록 스낵바로도 알립니다.
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+
+    return SafeArea(
+      child: ListenableBuilder(
+        listenable: widget.state,
+        builder: (BuildContext context, Widget? child) {
+          final List<CompanyMember> members =
+              widget.state.employeesForPermission;
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Row(
+                  children: <Widget>[
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.admin_panel_settings_outlined,
+                        color: scheme.onPrimaryContainer,
+                        size: 22,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            '직원 관리자 권한 설정',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            '권한을 주면 그 직원이 직원 모드와 관리자 모드를 오갈 수 있습니다.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_status != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: _PermissionStatusBanner(
+                    message: _status!,
+                    isError: _statusIsError,
+                  ),
+                ),
+              if (members.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 6, 20, 26),
+                  child: Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Column(
+                      children: <Widget>[
+                        Icon(
+                          Icons.group_add_outlined,
+                          color: scheme.onSurfaceVariant,
+                          size: 28,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          '업체 코드로 직원이 가입하면 여기서 관리자 권한을 줄 수 있습니다',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                            height: 1.4,
+                          ),
+                        ),
+                        if (widget.state.isCloudSession) ...<Widget>[
+                          const SizedBox(height: 6),
+                          Text(
+                            '직원 목록을 불러오는 중일 수 있습니다.',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                )
+              else ...<Widget>[
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                    itemCount: members.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 10),
+                    itemBuilder: (BuildContext context, int index) {
+                      final CompanyMember member = members[index];
+                      return _PermissionMemberRow(
+                        member: member,
+                        saving: _saving.contains(member.uid),
+                        onChanged: (bool value) => _toggle(member, value),
+                      );
+                    },
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Text(
+                    '관리자 권한을 줘도 그 직원은 직원 명단과 출근 체크에 그대로 남습니다.',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                      height: 1.35,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 저장 결과를 시트 안에 보여 주는 줄 (초록 완료 / 빨간 실패)
+class _PermissionStatusBanner extends StatelessWidget {
+  const _PermissionStatusBanner({required this.message, required this.isError});
+
+  final String message;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final Color color = isError ? theme.colorScheme.error : kAttendanceColor;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: color.withAlpha(24),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withAlpha(80)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.check_circle_rounded,
+            size: 18,
+            color: color,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: color,
+                fontWeight: FontWeight.w700,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 권한 설정 목록의 직원 한 줄 — 이름 · 직책 · 이메일 · 현재 권한 배지 + 스위치
+class _PermissionMemberRow extends StatelessWidget {
+  const _PermissionMemberRow({
+    required this.member,
+    required this.saving,
+    required this.onChanged,
+  });
+
+  final CompanyMember member;
+  final bool saving;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final bool granted = member.hasAdminAccess;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: granted ? scheme.primary.withAlpha(110) : scheme.outlineVariant,
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          CircleAvatar(
+            radius: 19,
+            backgroundColor: granted
+                ? scheme.primaryContainer
+                : scheme.surfaceContainerHighest,
+            child: Text(
+              member.name.isEmpty ? '?' : member.name.substring(0, 1),
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: granted
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        member.name,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: granted
+                            ? scheme.primary.withAlpha(24)
+                            : scheme.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        granted ? '관리자' : '직원',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: granted ? scheme.primary : scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  member.email.isEmpty
+                      ? member.roleLabel
+                      : '${member.roleLabel} · ${member.email}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (saving)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          else
+            Switch(
+              key: Key('permission-switch-${member.uid}'),
+              value: granted,
+              onChanged: onChanged,
+            ),
+        ],
       ),
     );
   }
@@ -6678,7 +7381,13 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
       children: <Widget>[
         // ── 우리 업체 · 업체 코드 (직원 가입에 필요한 코드를 늘 확인) ──────
         if (state.currentCompany != null) ...<Widget>[
-          CompanyCodeCard(company: state.currentCompany!),
+          CompanyCodeCard(
+            company: state.currentCompany!,
+            // 사업자만 직원의 관리자 권한을 바꿀 수 있습니다.
+            onManagePermissions: state.canManageAdminPermissions
+                ? () => showEmployeePermissionSheet(context, state)
+                : null,
+          ),
           const SizedBox(height: 16),
         ],
 

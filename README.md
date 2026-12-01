@@ -82,6 +82,26 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 | 관리자 | 직원 출근 | **`‹ 2026년 12월 ›` 월 선택 바**(이전/다음 달, 이번 달에서는 다음 달 막힘 · `오늘` 버튼으로 이번 달 복귀) + 그 달 요약 KPI(직원 수 · 평균 출근일 · 총 출근일) + **직원별 출근일수 리스트**(이름·직책·오늘 출근 배지·최근 출근일·출근일수 막대, 오른쪽에 `20일` 큰 숫자, 출근일수 많은 순). 직원 카드를 누르면 그 달 **출근 날짜 목록**(날짜·요일·출근 시각)과 출근율 바텀시트 |
 | 관리자 | 프로젝트 | 현장 목록(주소·상태 배지·일지/배정 인원), 카드를 누르면 상세 시트에서 **일자별 투입 인원 · 배정 인원 추가·해제**, 완료 처리/되돌리기, 우하단 [+ 프로젝트 생성] |
 
+## 직원 관리자 권한 설정 (2026-12-02)
+
+사업자가 우리 업체 직원에게 **관리자 화면을 열어 주는** 기능입니다.
+
+- **들어가는 곳 2곳** (둘 다 사업자 계정에서만 보입니다)
+  1. 관리자 모드 → 대시보드 맨 위 `우리 업체` 카드 안의 **`직원 관리자 권한 설정`** 버튼
+  2. 우측 상단 프로필 아바타 → 프로필 시트의 **`직원 관리자 권한 설정`** 메뉴
+- **권한 설정 시트**: 우리 업체 직원 목록(이름 · 직책 · 이메일 · `관리자`/`직원` 배지)과 직원별 `Switch`.
+  스위치를 켜고 끄면 **즉시 저장**되고, 시트 위에 `○○ 님에게 관리자 권한을 주었습니다` 같은 상태 줄과 스낵바가 뜹니다.
+  직원이 아직 없으면 `업체 코드로 직원이 가입하면 여기서 관리자 권한을 줄 수 있습니다` 안내가 나옵니다.
+- **저장되는 값**: `users/{uid}.hasAdminAccess` (bool, 기본 `false`). `role` 은 `employee` 그대로 두므로
+  권한을 받은 직원도 **직원 명단(출근 체크 · 프로젝트 인원 배정)에 그대로 남습니다.**
+  사업자(`role: 'owner'`)는 이 값과 무관하게 항상 관리자 화면을 씁니다.
+- **권한을 받은 직원의 화면**: 직원 모드가 기본으로 열리고, 상단에 `직원 모드 / 관리자 모드` 전환 탭이 생겨
+  대시보드 · 직원 출근 · 프로젝트를 함께 씁니다. 본인 `users/{uid}` 문서를 `snapshots()` 로 구독하므로
+  사업자가 스위치를 켜면 **새로고침 · 재로그인 없이** 탭이 열립니다. 권한을 거두면 그 자리에서 직원 화면만 남습니다.
+  (권한 설정 버튼은 사업자만 볼 수 있어, 관리자 권한을 받은 직원도 다른 직원의 권한은 바꿀 수 없습니다.)
+- 데모 업체에서도 그대로 해 볼 수 있습니다 — `김대표 · 관리자` 로 들어가 김민수에게 권한을 주면
+  `김민수 · 직원` 데모 계정에도 전환 탭이 열립니다. (메모리에만 반영)
+
 ## 출근과 인원 배정 흐름
 
 - **출근에는 현장을 고르지 않습니다.** 직원은 날짜·이름·출근 상태와 `출근하기` 버튼만 보고 출근을 기록합니다.
@@ -133,7 +153,7 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 
 ```
 companies/{companyId}                    { name, code, ownerName, ownerUid, createdAt }
-users/{uid}                              { uid, email, name, role: 'owner'|'employee', companyId, jobTitle, createdAt }
+users/{uid}                              { uid, email, name, role: 'owner'|'employee', companyId, jobTitle, hasAdminAccess, createdAt }
 companies/{companyId}/projects/{id}      { name, address, client, startDate, status, assignedEmployeeNames }
 companies/{companyId}/attendance/{id}    { employeeName, checkIn }
 companies/{companyId}/daily_logs/{id}    { projectId, date, author, workerCount, workerNames, materials, photoCount, photoLabels, photos[], memo, createdAt }
