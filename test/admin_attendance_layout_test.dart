@@ -7,11 +7,12 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:smart_site_app/main.dart';
 
+/// 로그인 화면에서 데모 관리자(김대표)로 들어가 관리자 [직원 출근] 탭을 엽니다.
 Future<void> _openAttendanceTab(WidgetTester tester) async {
   await tester.pumpWidget(const SmartSiteApp());
   await tester.pumpAndSettle();
 
-  await tester.tap(find.text('관리자 모드'));
+  await tester.tap(find.byKey(const Key('demo-owner')));
   await tester.pumpAndSettle();
 
   await tester.tap(find.text('직원 출근'));
@@ -25,6 +26,38 @@ Future<void> _setSize(WidgetTester tester, Size logicalSize) async {
 }
 
 void main() {
+  testWidgets('좁은 폭(360x800) 로그인 화면이 오버플로 없이 그려진다', (WidgetTester tester) async {
+    await _setSize(tester, const Size(360, 800));
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    expect(find.text('아이디로 로그인'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // 회원가입(사업자 · 직원) 화면도 좁은 폭에서 확인
+    await tester.tap(find.text('회원가입'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.text('직원 가입').first);
+    await tester.pumpAndSettle();
+    expect(find.text('업체 코드'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('좁은 폭(360x800) 관리자 대시보드에 업체 코드 카드가 그려진다', (WidgetTester tester) async {
+    await _setSize(tester, const Size(360, 800));
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('demo-owner')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('우리 업체'), findsOneWidget);
+    expect(find.text('TEST-0000'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('좁은 폭(360x800)에서 직원 출근 탭이 오버플로 없이 그려진다', (WidgetTester tester) async {
     await _setSize(tester, const Size(360, 800));
     await _openAttendanceTab(tester);

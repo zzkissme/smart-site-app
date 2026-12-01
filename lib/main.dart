@@ -13,7 +13,7 @@
 //    [3] 인메모리 상태 (AppState) + 상태 공급 (AppScope)
 //    [4] 공통 위젯 (AppCard, SectionHeader, StatusPill, PhotoThumb, KpiCard ...)
 //    [5] 날짜 · 시간 포맷 유틸
-//    [6] 앱 셸 (상단 모드 전환 + 하단 NavigationBar)
+//    [6] 로그인 · 회원가입 화면 + 앱 셸 (모드 전환 + 하단 NavigationBar)
 //    [7] 직원 모드 1 — 출근 체크
 //    [8] 직원 모드 2 — 현장 일지
 //    [9] 관리자 모드 1 — 대시보드
@@ -37,6 +37,10 @@
 //      채우고, 아직 오지 않은 날짜는 등록할 수 없다고 안내합니다.
 //    - 현장 일지는 [현장 목록] → [일지 작성] 두 화면입니다. 목록에서 현장을
 //      누르면 그 현장의 일지 작성 화면으로 들어가고, 상단 뒤로가기로 돌아옵니다.
+//    - 로그인 · 가입은 업체(Company) 단위입니다. 사업자가 가입하면 업체 코드가
+//      발급되어 그 업체의 빈 공간이 열리고, 직원은 업체 코드를 넣어 같은 업체로
+//      들어옵니다. 데이터는 업체별로 나뉘어 있고, 지금 로그인한 업체의 것만 보입니다.
+//    - 로그인 정보는 인메모리입니다. (새로고침하면 데모 업체 · 데모 계정만 남습니다)
 //    - 관리자 모드는 [대시보드] · [직원 출근] · [프로젝트] 세 탭입니다.
 //      [직원 출근] 에서 달을 골라 직원별 출근일수를 리스트로 보고, 직원을 누르면
 //      그 달 출근 날짜를 확인합니다. 직원 모드의 출근 등록/취소가 즉시 반영됩니다.
@@ -46,7 +50,10 @@
 //      (이번 단계는 "패키지 추가 없이"가 조건이라 달력 자체는 기본 로케일을 씁니다.)
 // =============================================================================
 
+import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 void main() {
   runApp(const SmartSiteApp());
@@ -183,7 +190,7 @@ class _SmartSiteAppState extends State<SmartSiteApp> {
       theme: buildAppTheme(),
       home: AppScope(
         state: _state,
-        child: const RootShell(),
+        child: const AuthGate(),
       ),
     );
   }
@@ -376,6 +383,96 @@ class Employee {
   final String role;
 }
 
+/// 계정 역할 — 사업자(관리자)와 직원
+enum UserRole {
+  owner('사업자', '관리자'),
+  employee('직원', '직원');
+
+  const UserRole(this.label, this.workspaceLabel);
+
+  /// 가입 화면에서 쓰는 이름 (사업자 / 직원)
+  final String label;
+
+  /// 업체 안에서 부르는 이름 (관리자 / 직원)
+  final String workspaceLabel;
+
+  bool get isOwner => this == UserRole.owner;
+}
+
+/// 업체 — 직원 · 프로젝트 · 출근기록 · 현장 일지가 모두 이 업체 단위로 나뉩니다.
+class Company {
+  const Company({
+    required this.id,
+    required this.name,
+    required this.code,
+    required this.ownerName,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String name;
+
+  /// 직원이 가입할 때 입력하는 업체 코드 (예: TEST-0000)
+  final String code;
+  final String ownerName;
+  final DateTime createdAt;
+}
+
+/// 로그인 계정 — 한 사람은 하나의 업체에 속합니다.
+class Account {
+  const Account({
+    required this.id,
+    required this.loginId,
+    required this.name,
+    required this.role,
+    required this.companyId,
+    this.jobTitle = '',
+    this.isDemo = false,
+  });
+
+  final String id;
+
+  /// 로그인에 쓰는 아이디 (이메일 또는 휴대폰 번호)
+  final String loginId;
+  final String name;
+  final UserRole role;
+  final String companyId;
+
+  /// 직책 (직원 계정에서만 씀 · 예: 철근 · 콘크리트)
+  final String jobTitle;
+
+  /// 데모 체험용 계정인지 — 체험 계정에서만 직원/관리자 화면을 오갈 수 있습니다.
+  final bool isDemo;
+}
+
+/// 가입 결과 — 실패하면 [error] 에 안내 문구가 담깁니다.
+class SignupResult {
+  const SignupResult.success(this.account, this.company) : error = null;
+
+  const SignupResult.failure(this.error)
+      : account = null,
+        company = null;
+
+  final Account? account;
+  final Company? company;
+  final String? error;
+
+  bool get isSuccess => account != null;
+}
+
+/// 한 업체가 가진 모든 데이터 — 업체마다 따로 보관합니다.
+///
+/// 사업자가 새로 가입하면 빈 [CompanyWorkspace] 가 하나 생기고,
+/// 그 업체의 직원 · 프로젝트 · 출근 · 일지만 그 공간에 쌓입니다.
+class CompanyWorkspace {
+  CompanyWorkspace();
+
+  final List<Project> projects = <Project>[];
+  final List<SiteLog> logs = <SiteLog>[];
+  final List<AttendanceRecord> attendance = <AttendanceRecord>[];
+  final List<Employee> employees = <Employee>[];
+}
+
 // -----------------------------------------------------------------------------
 // [3] 인메모리 상태 + 상태 공급
 // -----------------------------------------------------------------------------
@@ -386,19 +483,228 @@ class Employee {
 /// notifyListeners() 덕분에 화면이 자동으로 다시 그려집니다.
 class AppState extends ChangeNotifier {
   AppState() {
-    _seedDummyData();
+    _seedDemoCompany();
   }
 
-  /// 지금 로그인한 직원이라고 가정하는 이름 (로그인 기능은 다음 단계)
-  static const String currentEmployee = '김민수';
+  // ── 데모 업체 · 데모 계정 ─────────────────────────────────────────────
 
-  final List<Project> projects = <Project>[];
-  final List<SiteLog> logs = <SiteLog>[];
-  final List<AttendanceRecord> attendance = <AttendanceRecord>[];
-  final List<Employee> employees = <Employee>[];
+  /// 원클릭 체험용 업체 코드 (로그인 화면의 '데모로 둘러보기' 가 씁니다)
+  static const String demoCompanyCode = 'TEST-0000';
+  static const String demoOwnerName = '김대표';
+  static const String demoEmployeeName = '김민수';
+
+  /// 로그인 화면에서 안내하는 데모 계정 아이디
+  static const String demoOwnerLoginId = 'demo';
+  static const String demoEmployeeLoginId = 'minsu';
+
+  final List<Company> companies = <Company>[];
+  final List<Account> accounts = <Account>[];
+
+  /// 업체 id → 그 업체의 데이터 공간
+  final Map<String, CompanyWorkspace> _workspaces = <String, CompanyWorkspace>{};
+
+  Account? _currentAccount;
+  CompanyWorkspace? _scratchWorkspace;
 
   int _sequence = 1000;
   String _nextId(String prefix) => '$prefix-${_sequence++}';
+
+  // ── 로그인 · 업체 ───────────────────────────────────────────────────────────
+
+  Account? get currentAccount => _currentAccount;
+  bool get isLoggedIn => _currentAccount != null;
+
+  UserRole get currentRole => _currentAccount?.role ?? UserRole.employee;
+
+  /// 체험 계정으로 들어와 있는지 — 직원/관리자 화면 전환 허용 여부에 씁니다.
+  bool get isDemoSession => _currentAccount?.isDemo ?? false;
+
+  Company? get currentCompany {
+    final Account? account = _currentAccount;
+    if (account == null) return null;
+    return companyById(account.companyId);
+  }
+
+  /// 지금 로그인한 사람 이름 — 직원 모드 화면들이 씁니다.
+  String get currentUserName => _currentAccount?.name ?? demoEmployeeName;
+
+  /// 지금 로그인한 사람의 직책 (없으면 빈 문자열)
+  String get currentJobTitle => _currentAccount?.jobTitle ?? '';
+
+  Company? companyById(String id) {
+    for (final Company c in companies) {
+      if (c.id == id) return c;
+    }
+    return null;
+  }
+
+  /// 업체 코드로 업체 찾기 — 직원 가입 화면의 실시간 확인에 씁니다.
+  /// 대소문자 · 공백 · 하이픈표기는 구분하지 않습니다.
+  Company? companyByCode(String code) {
+    final String normalized = _normalizeCompanyCode(code);
+    if (normalized.isEmpty) return null;
+    for (final Company c in companies) {
+      if (_normalizeCompanyCode(c.code) == normalized) return c;
+    }
+    return null;
+  }
+
+  static String _normalizeCompanyCode(String code) =>
+      code.replaceAll(RegExp(r'\s'), '').toUpperCase();
+
+  /// 아이디로 로그인 — 실패하면 화면에 보여줄 안내 문구를 돌려줍니다.
+  String? signIn(String loginId) {
+    final String trimmed = loginId.trim();
+    if (trimmed.isEmpty) return '아이디를 입력해 주세요.';
+    final Account? account = _accountByLoginId(trimmed);
+    if (account == null) {
+      return '등록된 계정을 찾을 수 없습니다. 가입할 때 쓴 아이디를 확인해 주세요.';
+    }
+    startSession(account);
+    return null;
+  }
+
+  /// 가입 직후 등, 계정을 바로 로그인 상태로 만듭니다.
+  void startSession(Account account) {
+    _currentAccount = account;
+    notifyListeners();
+  }
+
+  void signOut() {
+    if (_currentAccount == null) return;
+    _currentAccount = null;
+    notifyListeners();
+  }
+
+  /// 데모 업체(TEST-0000)로 바로 들어가기 — 로그인 화면의 원클릭 체험용
+  void startDemoSession({required UserRole role}) {
+    for (final Account a in accounts) {
+      if (a.isDemo && a.role == role) {
+        startSession(a);
+        return;
+      }
+    }
+  }
+
+  Account? _accountByLoginId(String loginId) {
+    final String needle = loginId.trim().toLowerCase();
+    for (final Account a in accounts) {
+      if (a.loginId.toLowerCase() == needle) return a;
+    }
+    return null;
+  }
+
+  /// 사업자 가입 — 새 업체와 업체 코드를 만들고 사업자 계정을 등록합니다.
+  /// (로그인은 가입 완료 화면에서 [관리자 화면 시작하기] 를 누를 때 합니다)
+  SignupResult createCompanyAccount({
+    required String companyName,
+    required String ownerName,
+    required String loginId,
+  }) {
+    final String company = companyName.trim();
+    final String owner = ownerName.trim();
+    final String id = loginId.trim();
+
+    if (company.isEmpty) return const SignupResult.failure('회사명을 입력해 주세요.');
+    if (owner.isEmpty) return const SignupResult.failure('대표자(관리자) 이름을 입력해 주세요.');
+    if (id.isEmpty) return const SignupResult.failure('아이디를 입력해 주세요.');
+    if (_accountByLoginId(id) != null) {
+      return const SignupResult.failure('이미 사용 중인 아이디입니다. 다른 아이디로 가입해 주세요.');
+    }
+
+    final Company created = Company(
+      id: _nextId('co'),
+      name: company,
+      code: _generateCompanyCode(),
+      ownerName: owner,
+      createdAt: DateTime.now(),
+    );
+    companies.add(created);
+    _workspaces[created.id] = CompanyWorkspace();
+
+    final Account account = Account(
+      id: _nextId('acct'),
+      loginId: id,
+      name: owner,
+      role: UserRole.owner,
+      companyId: created.id,
+    );
+    accounts.add(account);
+    notifyListeners();
+    return SignupResult.success(account, created);
+  }
+
+  /// 직원 가입 — 업체 코드로 업체를 찾아 그 업체의 직원으로 등록합니다.
+  /// 가입 즉시 관리자 모드 [직원 출근] · 프로젝트 인원 배정에 보입니다.
+  SignupResult joinCompany({
+    required String code,
+    required String name,
+    required String loginId,
+    String jobTitle = '',
+  }) {
+    final Company? company = companyByCode(code);
+    final String employeeName = name.trim();
+    final String id = loginId.trim();
+    final String title = jobTitle.trim();
+
+    if (code.trim().isEmpty) return const SignupResult.failure('업체 코드를 입력해 주세요.');
+    if (company == null) {
+      return const SignupResult.failure('업체 코드를 찾을 수 없습니다. 사업자에게 코드를 확인해 주세요.');
+    }
+    if (employeeName.isEmpty) return const SignupResult.failure('이름을 입력해 주세요.');
+    if (id.isEmpty) return const SignupResult.failure('아이디를 입력해 주세요.');
+    if (_accountByLoginId(id) != null) {
+      return const SignupResult.failure('이미 사용 중인 아이디입니다. 다른 아이디로 가입해 주세요.');
+    }
+
+    final Account account = Account(
+      id: _nextId('acct'),
+      loginId: id,
+      name: employeeName,
+      role: UserRole.employee,
+      companyId: company.id,
+      jobTitle: title,
+    );
+    accounts.add(account);
+
+    final CompanyWorkspace workspace =
+        _workspaces[company.id] ??= CompanyWorkspace();
+    if (!workspace.employees.any((Employee e) => e.name == employeeName)) {
+      workspace.employees.add(
+        Employee(name: employeeName, role: title.isEmpty ? '직원' : title),
+      );
+    }
+    notifyListeners();
+    return SignupResult.success(account, company);
+  }
+
+  /// 업체 코드 발급 — SITE-XXXX 네 자리 숫자, 중복 없이 만듭니다.
+  String _generateCompanyCode() {
+    final Random random = Random();
+    for (int attempt = 0; attempt < 200; attempt++) {
+      final String code = 'SITE-${1000 + random.nextInt(9000)}';
+      if (companyByCode(code) == null) return code;
+    }
+    int number = 1001;
+    while (companyByCode('SITE-$number') != null) {
+      number++;
+    }
+    return 'SITE-$number';
+  }
+
+  /// 지금 로그인한 업체의 데이터 공간. (로그인 전에는 빈 임시 공간)
+  CompanyWorkspace get _workspace {
+    final Account? account = _currentAccount;
+    if (account == null) return _scratchWorkspace ??= CompanyWorkspace();
+    return _workspaces[account.companyId] ??= CompanyWorkspace();
+  }
+
+  // ── 데이터 (지금 로그인한 업체 기준) ────────────────────────────────────────
+
+  List<Project> get projects => _workspace.projects;
+  List<SiteLog> get logs => _workspace.logs;
+  List<AttendanceRecord> get attendance => _workspace.attendance;
+  List<Employee> get employees => _workspace.employees;
 
   // ── 조회 ────────────────────────────────────────────────────────────────────
 
@@ -587,16 +893,17 @@ class AppState extends ChangeNotifier {
   /// 출근 등록 — 날짜를 지정하면 그 날짜의 출근으로 기록합니다.
   /// 오늘은 현재 시각, 과거 날짜는 [kDefaultCheckInOffset](09:00)으로 채웁니다.
   /// 이미 기록이 있거나 아직 오지 않은 날짜면 아무것도 하지 않고 false 를 돌려줍니다.
-  bool checkIn({String employee = currentEmployee, DateTime? day}) {
+  bool checkIn({String? employee, DateTime? day}) {
+    final String who = employee ?? currentUserName;
     final DateTime today = dayOf(DateTime.now());
     final DateTime target = dayOf(day ?? today);
     if (target.isAfter(today)) return false;
-    if (recordForDay(employee, target) != null) return false;
+    if (recordForDay(who, target) != null) return false;
 
     attendance.add(
       AttendanceRecord(
         id: _nextId('att'),
-        employeeName: employee,
+        employeeName: who,
         checkIn: isSameDay(target, today)
             ? DateTime.now()
             : target.add(kDefaultCheckInOffset),
@@ -609,11 +916,12 @@ class AppState extends ChangeNotifier {
   /// 출근 취소 — 그 날짜의 출근 기록을 지워 '미출근'으로 되돌립니다.
   /// 달력 점 · 이 달 근무일 · 오늘 출근 인원 KPI 가 함께 바뀝니다.
   /// 지울 기록이 없으면 아무것도 하지 않고 false 를 돌려줍니다.
-  bool cancelCheckIn({String employee = currentEmployee, DateTime? day}) {
+  bool cancelCheckIn({String? employee, DateTime? day}) {
+    final String who = employee ?? currentUserName;
     final DateTime target = dayOf(day ?? DateTime.now());
     final int before = attendance.length;
     attendance.removeWhere((AttendanceRecord r) =>
-        r.employeeName == employee && isSameDay(r.checkIn, target));
+        r.employeeName == who && isSameDay(r.checkIn, target));
     if (attendance.length == before) return false;
     notifyListeners();
     return true;
@@ -628,13 +936,13 @@ class AppState extends ChangeNotifier {
     required List<MaterialUsage> materials,
     required List<SitePhoto> photos,
     required String memo,
-    String author = currentEmployee,
+    String? author,
   }) {
     final SiteLog log = SiteLog(
       id: _nextId('log'),
       projectId: projectId,
       date: date,
-      author: author,
+      author: author ?? currentUserName,
       workerCount: workerCount,
       workerNames: List<String>.unmodifiable(workerNames),
       materials: List<MaterialUsage>.unmodifiable(materials),
@@ -699,11 +1007,44 @@ class AppState extends ChangeNotifier {
 
   // ── 더미데이터 ──────────────────────────────────────────────────────────────
 
-  void _seedDummyData() {
+  void _seedDemoCompany() {
+    // 데모 업체 1곳 + 데모 계정 2개 (관리자 김대표 / 직원 김민수)
+    final Company demoCompany = Company(
+      id: 'co-demo',
+      name: '테스트기업',
+      code: demoCompanyCode,
+      ownerName: demoOwnerName,
+      createdAt: DateTime(2026, 10, 1),
+    );
+    companies.add(demoCompany);
+
+    final CompanyWorkspace workspace = CompanyWorkspace();
+    _workspaces[demoCompany.id] = workspace;
+
+    accounts.addAll(<Account>[
+      Account(
+        id: 'acct-demo-owner',
+        loginId: demoOwnerLoginId,
+        name: demoOwnerName,
+        role: UserRole.owner,
+        companyId: demoCompany.id,
+        isDemo: true,
+      ),
+      Account(
+        id: 'acct-demo-employee',
+        loginId: demoEmployeeLoginId,
+        name: demoEmployeeName,
+        role: UserRole.employee,
+        companyId: demoCompany.id,
+        jobTitle: '철근 · 콘크리트',
+        isDemo: true,
+      ),
+    ]);
+
     final DateTime now = DateTime.now();
     final DateTime today = DateTime(now.year, now.month, now.day);
 
-    projects.addAll(<Project>[
+    workspace.projects.addAll(<Project>[
       Project(
         id: 'p1',
         name: '하남 A-2 물류센터 신축',
@@ -738,7 +1079,7 @@ class AppState extends ChangeNotifier {
       ),
     ]);
 
-    employees.addAll(const <Employee>[
+    workspace.employees.addAll(const <Employee>[
       Employee(name: '김민수', role: '철근 · 콘크리트'),
       Employee(name: '박지훈', role: '형틀 목공'),
       Employee(name: '이수진', role: '안전관리'),
@@ -746,7 +1087,7 @@ class AppState extends ChangeNotifier {
     ]);
 
     // 오늘: 나(김민수)는 아직 출근 전, 나머지 3명은 출근한 상태
-    attendance.addAll(<AttendanceRecord>[
+    workspace.attendance.addAll(<AttendanceRecord>[
       AttendanceRecord(
         id: 'att-1',
         employeeName: '박지훈',
@@ -765,9 +1106,9 @@ class AppState extends ChangeNotifier {
     ]);
 
     // 나(김민수)의 지난달 · 이번 달 출근 기록 — 월간 달력이 여러 날짜로 채워지도록
-    _seedMyAttendanceHistory(today);
+    _seedAttendanceHistory(workspace, today);
 
-    logs.addAll(<SiteLog>[
+    workspace.logs.addAll(<SiteLog>[
       // 오늘 일지 2건
       SiteLog(
         id: 'log-1',
@@ -867,10 +1208,11 @@ class AppState extends ChangeNotifier {
   /// 지난달 · 이번 달(어제까지)의 출근 기록을 채웁니다.
   /// 달력이 여러 날짜로 채워지고, 이전 달 이동도 확인할 수 있게 합니다.
   /// 오늘은 건드리지 않습니다. (출근하기 전 상태 유지)
-  void _seedMyAttendanceHistory(DateTime today) {
+  void _seedAttendanceHistory(CompanyWorkspace workspace, DateTime today) {
     final DateTime lastMonth = DateTime(today.year, today.month - 1, 1);
     _seedAttendanceMonth(
-      currentEmployee,
+      workspace,
+      demoEmployeeName,
       lastMonth.year,
       lastMonth.month,
       today,
@@ -878,7 +1220,8 @@ class AppState extends ChangeNotifier {
       extraSaturday: true,
     );
     _seedAttendanceMonth(
-      currentEmployee,
+      workspace,
+      demoEmployeeName,
       today.year,
       today.month,
       today,
@@ -889,6 +1232,7 @@ class AppState extends ChangeNotifier {
     // 동료 직원들의 지난달 · 이번 달(어제까지) 기록 — 관리자 모드 [직원 출근] 리스트에서
     // 사람마다 월별 출근일수가 다르게 보이도록 휴무일과 출근 시각을 조금씩 어긋나게 넣습니다.
     _seedAttendanceMonth(
+      workspace,
       '이수진',
       lastMonth.year,
       lastMonth.month,
@@ -899,6 +1243,7 @@ class AppState extends ChangeNotifier {
       minuteShift: 4,
     );
     _seedAttendanceMonth(
+      workspace,
       '박지훈',
       lastMonth.year,
       lastMonth.month,
@@ -909,6 +1254,7 @@ class AppState extends ChangeNotifier {
       minuteShift: 7,
     );
     _seedAttendanceMonth(
+      workspace,
       '최영호',
       lastMonth.year,
       lastMonth.month,
@@ -920,6 +1266,7 @@ class AppState extends ChangeNotifier {
 
     // 이번 달도 어제까지 같이 채워 둡니다. (이번 달을 봤을 때 동료가 0일로만 보이지 않게)
     _seedAttendanceMonth(
+      workspace,
       '이수진',
       today.year,
       today.month,
@@ -930,6 +1277,7 @@ class AppState extends ChangeNotifier {
       minuteShift: 4,
     );
     _seedAttendanceMonth(
+      workspace,
       '박지훈',
       today.year,
       today.month,
@@ -940,6 +1288,7 @@ class AppState extends ChangeNotifier {
       minuteShift: 7,
     );
     _seedAttendanceMonth(
+      workspace,
       '최영호',
       today.year,
       today.month,
@@ -954,6 +1303,7 @@ class AppState extends ChangeNotifier {
   /// [skipEvery] 가 1 이상이면 `(일 + skipOffset) % skipEvery == 0` 인 평일을 휴무로 비워,
   /// 직원마다 출근일수가 조금씩 다르게 보이게 합니다. [minuteShift] 는 출근 시각 차이입니다.
   void _seedAttendanceMonth(
+    CompanyWorkspace workspace,
     String employee,
     int year,
     int month,
@@ -979,7 +1329,7 @@ class AppState extends ChangeNotifier {
         continue;
       }
       final int index = slot % checkInMinutes.length;
-      attendance.add(
+      workspace.attendance.add(
         AttendanceRecord(
           id: 'att-h${twoDigits(month)}${twoDigits(dayNumber)}-$employee',
           employeeName: employee,
@@ -999,7 +1349,7 @@ class AppState extends ChangeNotifier {
       }
       saturday = saturday.add(const Duration(days: 7));
       if (saturday.month == month && saturday.isBefore(today)) {
-        attendance.add(
+        workspace.attendance.add(
           AttendanceRecord(
             id: 'att-h${twoDigits(month)}${twoDigits(saturday.day)}-$employee',
             employeeName: employee,
@@ -1459,18 +1809,58 @@ String friendlyDateLabel(DateTime date) {
 }
 
 // -----------------------------------------------------------------------------
-// [6] 앱 셸 — 상단 모드 전환 + 하단 NavigationBar
+// [6] 로그인 · 회원가입 화면 + 앱 셸
+// -----------------------------------------------------------------------------
+//
+//  ▶ 흐름
+//    로그인 전 → AuthScreen   (로그인 / 회원가입 / 데모 체험)
+//    로그인 후 → RootShell    (계정 역할에 맞는 화면)
+//
+//  ▶ 업체(Company) 단위
+//    사업자가 가입하면 업체와 업체 코드가 만들어지고, 그 업체의 빈 공간이 열립니다.
+//    직원은 업체 코드를 입력해 같은 업체로 들어옵니다.
 // -----------------------------------------------------------------------------
 
+/// 로그인 상태에 따라 인증 화면과 앱 셸을 나눕니다.
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final AppState state = AppScope.of(context);
+    final Account? account = state.currentAccount;
+
+    if (account == null) return const AuthScreen();
+
+    // 계정이 바뀌면 셸 상태(선택 탭 · 모드)를 새로 시작합니다.
+    return RootShell(
+      key: ValueKey<String>(account.id),
+      initialMode: account.role.isOwner ? AppMode.admin : AppMode.employee,
+      allowModeSwitch: account.isDemo,
+    );
+  }
+}
+
 class RootShell extends StatefulWidget {
-  const RootShell({super.key});
+  const RootShell({
+    super.key,
+    this.initialMode = AppMode.employee,
+    this.allowModeSwitch = true,
+  });
+
+  /// 로그인한 계정 역할에 맞는 첫 화면 모드
+  final AppMode initialMode;
+
+  /// 직원/관리자 화면을 오갈 수 있는지 (데모 체험 계정만 true)
+  final bool allowModeSwitch;
 
   @override
   State<RootShell> createState() => _RootShellState();
 }
 
 class _RootShellState extends State<RootShell> {
-  AppMode _mode = AppMode.employee;
+  // `late` 라서 첫 build 시점에 widget 이 준 초기 모드로 채워집니다.
+  late AppMode _mode = widget.initialMode;
 
   // 직원 모드 탭 인덱스 / 관리자 모드 탭 인덱스를 따로 기억합니다.
   int _employeeTab = 0;
@@ -1488,6 +1878,9 @@ class _RootShellState extends State<RootShell> {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+    final Account? account = state.currentAccount;
+    final Company? company = state.currentCompany;
 
     return Scaffold(
       appBar: AppBar(
@@ -1512,14 +1905,21 @@ class _RootShellState extends State<RootShell> {
         actions: <Widget>[
           Padding(
             padding: const EdgeInsets.only(right: 16),
-            child: CircleAvatar(
-              radius: 18,
-              backgroundColor: theme.colorScheme.primaryContainer,
-              child: Text(
-                AppState.currentEmployee.substring(0, 1),
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: theme.colorScheme.onPrimaryContainer,
-                  fontWeight: FontWeight.w800,
+            child: Tooltip(
+              message: '내 계정 · 업체 정보',
+              child: InkWell(
+                onTap: () => _openProfileSheet(context, state),
+                customBorder: const CircleBorder(),
+                child: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: theme.colorScheme.primaryContainer,
+                  child: Text(
+                    state.currentUserName.substring(0, 1),
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: theme.colorScheme.onPrimaryContainer,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1529,28 +1929,33 @@ class _RootShellState extends State<RootShell> {
           preferredSize: const Size.fromHeight(58),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-            child: SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<AppMode>(
-                showSelectedIcon: false,
-                segments: const <ButtonSegment<AppMode>>[
-                  ButtonSegment<AppMode>(
-                    value: AppMode.employee,
-                    label: Text('직원 모드'),
-                    icon: Icon(Icons.badge_outlined, size: 18),
+            child: widget.allowModeSwitch
+                ? SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<AppMode>(
+                      showSelectedIcon: false,
+                      segments: const <ButtonSegment<AppMode>>[
+                        ButtonSegment<AppMode>(
+                          value: AppMode.employee,
+                          label: Text('직원 모드'),
+                          icon: Icon(Icons.badge_outlined, size: 18),
+                        ),
+                        ButtonSegment<AppMode>(
+                          value: AppMode.admin,
+                          label: Text('관리자 모드'),
+                          icon: Icon(Icons.space_dashboard_outlined, size: 18),
+                        ),
+                      ],
+                      selected: <AppMode>{_mode},
+                      onSelectionChanged: (Set<AppMode> selection) {
+                        setState(() => _mode = selection.first);
+                      },
+                    ),
+                  )
+                : _RoleBanner(
+                    account: account,
+                    company: company,
                   ),
-                  ButtonSegment<AppMode>(
-                    value: AppMode.admin,
-                    label: Text('관리자 모드'),
-                    icon: Icon(Icons.space_dashboard_outlined, size: 18),
-                  ),
-                ],
-                selected: <AppMode>{_mode},
-                onSelectionChanged: (Set<AppMode> selection) {
-                  setState(() => _mode = selection.first);
-                },
-              ),
-            ),
           ),
         ),
       ),
@@ -1616,6 +2021,19 @@ class _RootShellState extends State<RootShell> {
     );
   }
 
+  Future<void> _openProfileSheet(BuildContext context, AppState state) async {
+    // 바텀시트는 Navigator 위에 열려 AppScope 바깥입니다. 상태는 직접 넘깁니다.
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (BuildContext sheetContext) => ProfileSheet(state: state),
+    );
+  }
+
   Future<void> _openCreateProjectDialog(BuildContext context) async {
     final _ProjectDraft? draft = await showDialog<_ProjectDraft>(
       context: context,
@@ -1633,6 +2051,1232 @@ class _RootShellState extends State<RootShell> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('‘${project.name}’ 프로젝트가 추가되었습니다.')),
+    );
+  }
+}
+
+/// 실제 가입 계정으로 로그인했을 때 모드 전환 자리에 보이는 안내 줄
+/// — 본인 역할의 화면만 열려 있다는 것을 분명히 보여 줍니다.
+class _RoleBanner extends StatelessWidget {
+  const _RoleBanner({required this.account, required this.company});
+
+  final Account? account;
+  final Company? company;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final bool isOwner = account?.role.isOwner ?? false;
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: scheme.primaryContainer.withAlpha(130),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(
+            isOwner
+                ? Icons.admin_panel_settings_rounded
+                : Icons.badge_rounded,
+            size: 18,
+            color: scheme.onPrimaryContainer,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              isOwner ? '사업자 계정 · 관리자 화면' : '직원 계정 · 직원 화면',
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: scheme.onPrimaryContainer,
+                fontWeight: FontWeight.w700,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (company != null)
+            Flexible(
+              child: Text(
+                company!.name,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: scheme.onPrimaryContainer.withAlpha(190),
+                  fontWeight: FontWeight.w600,
+                ),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 업체명 + 업체 코드 카드 (관리자 대시보드 상단 · 프로필 시트)
+class CompanyCodeCard extends StatelessWidget {
+  const CompanyCodeCard({super.key, required this.company});
+
+  final Company company;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer,
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(
+              Icons.apartment_rounded,
+              color: scheme.onPrimaryContainer,
+              size: 24,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '우리 업체',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  company.name,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 5),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      '업체 코드',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        company.code,
+                        style: theme.textTheme.labelLarge?.copyWith(
+                          color: scheme.primary,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.8,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            onPressed: () => copyToClipboard(
+              context,
+              company.code,
+              message: '업체 코드 ${company.code} 를 복사했습니다',
+            ),
+            icon: const Icon(Icons.copy_rounded, size: 18),
+            tooltip: '업체 코드 복사',
+            style: IconButton.styleFrom(
+              backgroundColor: scheme.surfaceContainerHighest,
+              foregroundColor: scheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 텍스트를 클립보드에 복사하고 안내 스낵바를 띄웁니다.
+Future<void> copyToClipboard(
+  BuildContext context,
+  String text, {
+  String message = '복사되었습니다',
+}) async {
+  try {
+    await Clipboard.setData(ClipboardData(text: text));
+  } catch (_) {
+    // 브라우저가 클립보드를 막는 경우에도 화면은 그대로 둡니다.
+  }
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// 우측 상단 프로필 아바타 → 내 정보 · 업체 코드 · 로그아웃
+class ProfileSheet extends StatelessWidget {
+  const ProfileSheet({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final Account? account = state.currentAccount;
+    final Company? company = state.currentCompany;
+    if (account == null) return const SizedBox.shrink();
+
+    final String roleText = account.role.isOwner
+        ? '사업자 · 관리자'
+        : '직원${account.jobTitle.isEmpty ? '' : ' · ${account.jobTitle}'}';
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                CircleAvatar(
+                  radius: 24,
+                  backgroundColor: scheme.primaryContainer,
+                  child: Text(
+                    account.name.substring(0, 1),
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: scheme.onPrimaryContainer,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        account.name,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        roleText,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (account.isDemo)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '데모 계정',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            if (company != null) CompanyCodeCard(company: company),
+            const SizedBox(height: 14),
+            Row(
+              children: <Widget>[
+                Text(
+                  '아이디',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    account.loginId,
+                    textAlign: TextAlign.right,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text(
+              account.role.isOwner
+                  ? '직원에게 업체 코드를 알려 주면 같은 업체로 가입할 수 있습니다.'
+                  : '우리 업체 코드는 관리자에게 받으세요.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: () {
+                Navigator.of(context).pop();
+                state.signOut();
+              },
+              icon: const Icon(Icons.logout_rounded, size: 18),
+              label: const Text('로그아웃 / 다른 계정으로 전환'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size.fromHeight(50),
+                foregroundColor: scheme.error,
+                side: BorderSide(color: scheme.error.withAlpha(90)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                textStyle: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 가입 · 로그인 안내 문구 (빨간 줄)
+class _AuthError extends StatelessWidget {
+  const _AuthError(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final ColorScheme scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(Icons.error_outline_rounded, size: 16, color: scheme.error),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.35,
+                color: scheme.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 라벨 · 값 한 줄 (가입 완료 화면의 업체 정보)
+class _AuthInfoRow extends StatelessWidget {
+  const _AuthInfoRow({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        children: <Widget>[
+          SizedBox(
+            width: 64,
+            child: Text(
+              label,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 로그인 · 회원가입 탭
+enum _AuthTab { signIn, signUp }
+
+/// 회원가입 역할
+enum _SignUpRole { owner, employee }
+
+/// 앱 첫 화면 — 로그인 · 회원가입 · 데모 체험
+class AuthScreen extends StatefulWidget {
+  const AuthScreen({super.key});
+
+  @override
+  State<AuthScreen> createState() => _AuthScreenState();
+}
+
+class _AuthScreenState extends State<AuthScreen> {
+  _AuthTab _tab = _AuthTab.signIn;
+  _SignUpRole _role = _SignUpRole.owner;
+
+  final TextEditingController _loginId = TextEditingController();
+  final TextEditingController _companyName = TextEditingController();
+  final TextEditingController _ownerName = TextEditingController();
+  final TextEditingController _joinCode = TextEditingController();
+  final TextEditingController _joinName = TextEditingController();
+  final TextEditingController _joinJobTitle = TextEditingController();
+  final TextEditingController _joinLoginId = TextEditingController();
+
+  String? _signInError;
+  String? _signUpError;
+
+  /// 사업자 가입 완료 → 업체 코드 발급 화면에 쓸 값
+  Company? _issuedCompany;
+  Account? _issuedAccount;
+
+  @override
+  void dispose() {
+    _loginId.dispose();
+    _companyName.dispose();
+    _ownerName.dispose();
+    _joinCode.dispose();
+    _joinName.dispose();
+    _joinJobTitle.dispose();
+    _joinLoginId.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final AppState state = AppScope.of(context);
+
+    final Company? issued = _issuedCompany;
+    final Account? issuedAccount = _issuedAccount;
+    if (issued != null && issuedAccount != null) {
+      return _buildIssuedCode(context, state, issued, issuedAccount);
+    }
+
+    return Scaffold(
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: <Color>[Color(0xFF0E3457), Color(0xFF1F64A8)],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 28, 20, 28),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 470),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    _buildHero(),
+                    const SizedBox(height: 22),
+                    AppCard(
+                      padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<_AuthTab>(
+                              showSelectedIcon: false,
+                              segments: const <ButtonSegment<_AuthTab>>[
+                                ButtonSegment<_AuthTab>(
+                                  value: _AuthTab.signIn,
+                                  label: Text('로그인'),
+                                ),
+                                ButtonSegment<_AuthTab>(
+                                  value: _AuthTab.signUp,
+                                  label: Text('회원가입'),
+                                ),
+                              ],
+                              selected: <_AuthTab>{_tab},
+                              onSelectionChanged: (Set<_AuthTab> selection) {
+                                setState(() {
+                                  _tab = selection.first;
+                                  _signInError = null;
+                                  _signUpError = null;
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 18),
+                          if (_tab == _AuthTab.signIn)
+                            ..._buildSignIn(context, state)
+                          else
+                            ..._buildSignUp(context, state),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Center(
+                      child: Text(
+                        '업체 단위로 직원 · 현장 · 출근 기록이 나뉩니다',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: Colors.white70,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHero() {
+    return Column(
+      children: <Widget>[
+        Container(
+          width: 62,
+          height: 62,
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: <Color>[Color(0xFF2C7BE5), Color(0xFF63B0F2)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: const Icon(Icons.apartment_rounded,
+              color: Colors.white, size: 32),
+        ),
+        const SizedBox(height: 14),
+        const Text(
+          '스마트 사이트',
+          textAlign: TextAlign.center,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 26,
+            fontWeight: FontWeight.w900,
+            letterSpacing: -0.8,
+          ),
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          '현장 · 인력 관리',
+          style: TextStyle(
+            color: Colors.white70,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.2,
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ── 로그인 ────────────────────────────────────────────────────────────────
+
+  List<Widget> _buildSignIn(BuildContext context, AppState state) {
+    final ThemeData theme = Theme.of(context);
+    final Company? demoCompany =
+        state.companyByCode(AppState.demoCompanyCode);
+    final List<Account> registered =
+        state.accounts.where((Account a) => !a.isDemo).toList();
+
+    return <Widget>[
+      Text(
+        '아이디로 로그인',
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.3,
+        ),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '가입할 때 쓴 이메일 또는 휴대폰 번호를 입력해 주세요.',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          height: 1.35,
+        ),
+      ),
+      const SizedBox(height: 14),
+      TextField(
+        controller: _loginId,
+        key: const Key('auth-login-id'),
+        keyboardType: TextInputType.emailAddress,
+        textInputAction: TextInputAction.done,
+        decoration: const InputDecoration(
+          labelText: '아이디',
+          hintText: 'you@example.com 또는 010-0000-0000',
+          prefixIcon: Icon(Icons.person_outline_rounded),
+        ),
+        onChanged: (_) {
+          if (_signInError != null) setState(() => _signInError = null);
+        },
+        onSubmitted: (_) => _submitSignIn(state),
+      ),
+      if (_signInError != null)
+        _AuthError(_signInError!)
+      else
+        const SizedBox(height: 12),
+      FilledButton(
+        key: const Key('auth-signin-submit'),
+        onPressed: () => _submitSignIn(state),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size.fromHeight(50),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 15,
+          ),
+        ),
+        child: const Text('로그인'),
+      ),
+      if (registered.isNotEmpty) ...<Widget>[
+        const SizedBox(height: 14),
+        Text(
+          '이 앱에서 가입한 계정',
+          style: theme.textTheme.labelSmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final Account a in registered)
+              ActionChip(
+                avatar: Icon(
+                  a.role.isOwner
+                      ? Icons.admin_panel_settings_rounded
+                      : Icons.badge_rounded,
+                  size: 16,
+                ),
+                label: Text('${a.name} · ${a.role.workspaceLabel}'),
+                onPressed: () {
+                  _loginId.text = a.loginId;
+                  _submitSignIn(state);
+                },
+              ),
+          ],
+        ),
+      ],
+      const SizedBox(height: 18),
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Divider(color: theme.colorScheme.outlineVariant),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Text(
+              '또는',
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Divider(color: theme.colorScheme.outlineVariant),
+          ),
+        ],
+      ),
+      const SizedBox(height: 14),
+      Container(
+        padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest.withAlpha(150),
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(Icons.bolt_rounded,
+                    size: 18, color: theme.colorScheme.primary),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    '데모 업체로 바로 둘러보기',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '업체 코드 ${AppState.demoCompanyCode} · ${demoCompany?.name ?? '테스트기업'}',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: OutlinedButton(
+                    key: const Key('demo-employee'),
+                    onPressed: () =>
+                        state.startDemoSession(role: UserRole.employee),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(42),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    child: const Text(
+                      '${AppState.demoEmployeeName} · 직원',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton.tonal(
+                    key: const Key('demo-owner'),
+                    onPressed: () => state.startDemoSession(role: UserRole.owner),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(42),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    child: const Text(
+                      '${AppState.demoOwnerName} · 관리자',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  // ── 회원가입 ──────────────────────────────────────────────────────────────
+
+  List<Widget> _buildSignUp(BuildContext context, AppState state) {
+    return <Widget>[
+      SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<_SignUpRole>(
+          showSelectedIcon: false,
+          segments: const <ButtonSegment<_SignUpRole>>[
+            ButtonSegment<_SignUpRole>(
+              value: _SignUpRole.owner,
+              label: Text('사업자 가입'),
+            ),
+            ButtonSegment<_SignUpRole>(
+              value: _SignUpRole.employee,
+              label: Text('직원 가입'),
+            ),
+          ],
+          selected: <_SignUpRole>{_role},
+          onSelectionChanged: (Set<_SignUpRole> selection) {
+            setState(() {
+              _role = selection.first;
+              _signUpError = null;
+            });
+          },
+        ),
+      ),
+      const SizedBox(height: 16),
+      if (_role == _SignUpRole.owner)
+        ..._buildOwnerFields(context, state)
+      else
+        ..._buildEmployeeFields(context, state),
+    ];
+  }
+
+  List<Widget> _buildOwnerFields(BuildContext context, AppState state) {
+    final ThemeData theme = Theme.of(context);
+
+    return <Widget>[
+      Text(
+        '사업자(관리자) 가입',
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.3,
+        ),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '가입하면 우리 업체만의 업체 코드가 발급됩니다.',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          height: 1.35,
+        ),
+      ),
+      const SizedBox(height: 14),
+      TextField(
+        controller: _companyName,
+        key: const Key('auth-company-name'),
+        textInputAction: TextInputAction.next,
+        decoration: const InputDecoration(
+          labelText: '회사명',
+          hintText: '예: 테스트기업',
+          prefixIcon: Icon(Icons.apartment_outlined),
+        ),
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _ownerName,
+        key: const Key('auth-owner-name'),
+        textInputAction: TextInputAction.next,
+        decoration: const InputDecoration(
+          labelText: '대표자(관리자) 이름',
+          hintText: '예: 김대표',
+          prefixIcon: Icon(Icons.person_outline_rounded),
+        ),
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _loginId,
+        key: const Key('auth-owner-login-id'),
+        keyboardType: TextInputType.emailAddress,
+        decoration: const InputDecoration(
+          labelText: '아이디',
+          hintText: '이메일 또는 휴대폰 번호',
+          prefixIcon: Icon(Icons.alternate_email_rounded),
+        ),
+        onChanged: (_) {
+          if (_signUpError != null) setState(() => _signUpError = null);
+        },
+      ),
+      if (_signUpError != null)
+        _AuthError(_signUpError!)
+      else
+        const SizedBox(height: 14),
+      FilledButton(
+        key: const Key('auth-owner-submit'),
+        onPressed: () => _submitOwnerSignUp(state),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size.fromHeight(50),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 15,
+          ),
+        ),
+        child: const Text('가입하고 업체 코드 받기'),
+      ),
+    ];
+  }
+
+  List<Widget> _buildEmployeeFields(BuildContext context, AppState state) {
+    final ThemeData theme = Theme.of(context);
+    final bool hasCode = _joinCode.text.trim().isNotEmpty;
+    final Company? matched = state.companyByCode(_joinCode.text);
+
+    return <Widget>[
+      Text(
+        '직원 가입',
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.3,
+        ),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        '사업자에게 받은 업체 코드를 입력하면 같은 업체로 들어갑니다.',
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          height: 1.35,
+        ),
+      ),
+      const SizedBox(height: 14),
+      TextField(
+        controller: _joinCode,
+        key: const Key('auth-join-code'),
+        textCapitalization: TextCapitalization.characters,
+        style: const TextStyle(
+          fontWeight: FontWeight.w800,
+          letterSpacing: 1.2,
+        ),
+        decoration: InputDecoration(
+          labelText: '업체 코드',
+          hintText: '예: ${AppState.demoCompanyCode}',
+          prefixIcon: const Icon(Icons.vpn_key_outlined),
+          suffixIcon: hasCode
+              ? Icon(
+                  matched != null
+                      ? Icons.check_circle_rounded
+                      : Icons.error_outline_rounded,
+                  color: matched != null
+                      ? kAttendanceColor
+                      : theme.colorScheme.error,
+                )
+              : null,
+        ),
+        onChanged: (_) => setState(() {}),
+      ),
+      if (hasCode)
+        Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 2),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                matched != null
+                    ? Icons.check_circle_rounded
+                    : Icons.error_outline_rounded,
+                size: 15,
+                color:
+                    matched != null ? kAttendanceColor : theme.colorScheme.error,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  matched != null
+                      ? '업체 확인 · ${matched.name}'
+                      : '등록되지 않은 업체 코드입니다',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: matched != null
+                        ? kAttendanceColor
+                        : theme.colorScheme.error,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _joinName,
+        key: const Key('auth-join-name'),
+        textInputAction: TextInputAction.next,
+        decoration: const InputDecoration(
+          labelText: '이름',
+          hintText: '예: 김민수',
+          prefixIcon: Icon(Icons.person_outline_rounded),
+        ),
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _joinJobTitle,
+        key: const Key('auth-join-job-title'),
+        textInputAction: TextInputAction.next,
+        decoration: const InputDecoration(
+          labelText: '직책 (선택)',
+          hintText: '예: 철근 · 콘크리트',
+          prefixIcon: Icon(Icons.work_outline_rounded),
+        ),
+      ),
+      const SizedBox(height: 10),
+      TextField(
+        controller: _joinLoginId,
+        key: const Key('auth-join-login-id'),
+        keyboardType: TextInputType.emailAddress,
+        decoration: const InputDecoration(
+          labelText: '아이디',
+          hintText: '이메일 또는 휴대폰 번호',
+          prefixIcon: Icon(Icons.alternate_email_rounded),
+        ),
+        onChanged: (_) {
+          if (_signUpError != null) setState(() => _signUpError = null);
+        },
+      ),
+      if (_signUpError != null)
+        _AuthError(_signUpError!)
+      else
+        const SizedBox(height: 14),
+      FilledButton(
+        key: const Key('auth-join-submit'),
+        onPressed: () => _submitEmployeeSignUp(state),
+        style: FilledButton.styleFrom(
+          minimumSize: const Size.fromHeight(50),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+          ),
+          textStyle: const TextStyle(
+            fontWeight: FontWeight.w800,
+            fontSize: 15,
+          ),
+        ),
+        child: const Text('가입 완료'),
+      ),
+    ];
+  }
+
+  // ── 동작 ──────────────────────────────────────────────────────────────────
+
+  void _submitSignIn(AppState state) {
+    FocusScope.of(context).unfocus();
+    final String? error = state.signIn(_loginId.text);
+    if (error != null) {
+      setState(() => _signInError = error);
+      return;
+    }
+    setState(() => _signInError = null);
+  }
+
+  void _submitOwnerSignUp(AppState state) {
+    FocusScope.of(context).unfocus();
+    final SignupResult result = state.createCompanyAccount(
+      companyName: _companyName.text,
+      ownerName: _ownerName.text,
+      loginId: _loginId.text,
+    );
+    if (!result.isSuccess) {
+      setState(() => _signUpError = result.error);
+      return;
+    }
+    setState(() {
+      _signUpError = null;
+      _issuedCompany = result.company;
+      _issuedAccount = result.account;
+    });
+  }
+
+  void _submitEmployeeSignUp(AppState state) {
+    FocusScope.of(context).unfocus();
+    final SignupResult result = state.joinCompany(
+      code: _joinCode.text,
+      name: _joinName.text,
+      loginId: _joinLoginId.text,
+      jobTitle: _joinJobTitle.text,
+    );
+    if (!result.isSuccess) {
+      setState(() => _signUpError = result.error);
+      return;
+    }
+    _signUpError = null;
+    state.startSession(result.account!);
+  }
+
+  // ── 사업자 가입 완료 — 업체 코드 발급 화면 ────────────────────────────────
+
+  Widget _buildIssuedCode(
+    BuildContext context,
+    AppState state,
+    Company company,
+    Account account,
+  ) {
+    final ThemeData theme = Theme.of(context);
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF2F4F8),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 32, 20, 28),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 470),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 66,
+                      height: 66,
+                      decoration: const BoxDecoration(
+                        color: kAttendanceColor,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Icons.check_rounded,
+                          color: Colors.white, size: 38),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    '가입이 완료되었습니다',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -0.6,
+                      color: Color(0xFF14233A),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '${company.name} 업체 공간이 새로 열렸습니다.\n아래 업체 코드로 직원들이 가입할 수 있습니다.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      height: 1.45,
+                      color: Color(0xFF55637A),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(22),
+                      gradient: const LinearGradient(
+                        colors: <Color>[Color(0xFF14406F), Color(0xFF2C7BE5)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                    ),
+                    child: Column(
+                      children: <Widget>[
+                        const Text(
+                          '우리 업체 코드',
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            company.code,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 34,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 2.4,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          '직원 가입 때 이 코드를 입력합니다',
+                          style: TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        FilledButton.icon(
+                          key: const Key('issued-code-copy'),
+                          onPressed: () => copyToClipboard(
+                            context,
+                            company.code,
+                            message: '업체 코드 ${company.code} 를 복사했습니다',
+                          ),
+                          icon: const Icon(Icons.copy_rounded, size: 18),
+                          label: const Text('업체 코드 복사'),
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size.fromHeight(44),
+                            backgroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF14406F),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            textStyle:
+                                const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  AppCard(
+                    child: Column(
+                      children: <Widget>[
+                        _AuthInfoRow(label: '업체명', value: company.name),
+                        Divider(color: theme.colorScheme.outlineVariant),
+                        _AuthInfoRow(label: '대표자', value: company.ownerName),
+                        Divider(color: theme.colorScheme.outlineVariant),
+                        _AuthInfoRow(label: '아이디', value: account.loginId),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 22),
+                  FilledButton(
+                    key: const Key('auth-start-admin'),
+                    onPressed: () => state.startSession(account),
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(52),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      textStyle: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                    child: const Text('관리자 화면 시작하기'),
+                  ),
+                  const SizedBox(height: 6),
+                  TextButton(
+                    onPressed: () => setState(() {
+                      _issuedCompany = null;
+                      _issuedAccount = null;
+                      _tab = _AuthTab.signIn;
+                      _loginId.text = account.loginId;
+                    }),
+                    child: const Text('로그인 화면으로 돌아가기'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1698,7 +3342,7 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
       ),
       builder: (BuildContext sheetContext) => AttendanceDaySheet(
         day: target,
-        record: state.recordForDay(AppState.currentEmployee, target),
+        record: state.recordForDay(state.currentUserName, target),
       ),
     );
     if (action == null || !mounted) return;
@@ -1726,7 +3370,7 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
     final DateTime now = DateTime.now();
 
     final AttendanceRecord? todayRecord =
-        state.todayRecordFor(AppState.currentEmployee);
+        state.todayRecordFor(state.currentUserName);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
@@ -1767,7 +3411,7 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
               ),
               const SizedBox(height: 14),
               Text(
-                '${AppState.currentEmployee}님, 안녕하세요',
+                '${state.currentUserName}님, 안녕하세요',
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 22,
@@ -1849,7 +3493,7 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
         // ── 월간 출근 달력 (날짜를 누르면 출근 등록/취소 시트가 열립니다) ──
         SectionHeader(
           title: '출근 기록',
-          subtitle: '${AppState.currentEmployee}님의 월간 출근 달력',
+          subtitle: '${state.currentUserName}님의 월간 출근 달력',
           dense: true,
           trailing: TextButton(
             onPressed: _focusToday,
@@ -1865,11 +3509,11 @@ class _EmployeeCheckInTabState extends State<EmployeeCheckInTab> {
           visibleMonth: _visibleMonth,
           selectedDay: _selectedDay,
           workedDayCount: state.workedDayCountInMonth(
-            AppState.currentEmployee,
+            state.currentUserName,
             _visibleMonth,
           ),
           recordOf: (DateTime day) =>
-              state.recordForDay(AppState.currentEmployee, day),
+              state.recordForDay(state.currentUserName, day),
           onSelectDay: (DateTime day) => _openDaySheet(state, day),
           onPreviousMonth: () => _changeMonth(-1),
           onNextMonth: () => _changeMonth(1),
@@ -3715,6 +5359,12 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
       children: <Widget>[
+        // ── 우리 업체 · 업체 코드 (직원 가입에 필요한 코드를 늘 확인) ──────
+        if (state.currentCompany != null) ...<Widget>[
+          CompanyCodeCard(company: state.currentCompany!),
+          const SizedBox(height: 16),
+        ],
+
         // ── KPI 3개 ──────────────────────────────────────────────────────
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
