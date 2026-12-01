@@ -3238,6 +3238,14 @@ String formatDate(DateTime date) =>
 String formatKoreanDate(DateTime date) => '${date.year}년 ${date.month}월 ${date.day}일 '
     '(${_kWeekdays[date.weekday - 1]})';
 
+/// 12월 2일 (수) — 대시보드 일별 인원처럼 좁은 줄에 쓰는 날짜
+/// (올해가 아니면 앞에 연도를 붙입니다)
+String compactKoreanDate(DateTime date) {
+  final String body =
+      '${date.month}월 ${date.day}일 (${_kWeekdays[date.weekday - 1]})';
+  return date.year == DateTime.now().year ? body : '${date.year}년 $body';
+}
+
 /// 같은 날짜인지 비교
 bool isSameDay(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
@@ -8243,13 +8251,50 @@ class _CircleStepButton extends StatelessWidget {
 // [9] 관리자 모드 ① — 대시보드
 // -----------------------------------------------------------------------------
 
-/// 대시보드 '일별 인원투입현황'에 쓰는 하루·한 현장의 투입 인원.
-/// (프로젝트 상세의 '일별 출근 인원' 집계를 그대로 가져와 날짜별로 모읍니다)
-class _DaySiteWorkforce {
-  const _DaySiteWorkforce({required this.project, required this.workforce});
+/// 대시보드 '일별 인원투입현황'의 프로젝트 카드 한 장.
+/// (프로젝트 상세의 '일별 출근 인원' 집계를 그대로 가져와 프로젝트별로 모읍니다)
+class _ProjectWorkforce {
+  const _ProjectWorkforce({
+    required this.project,
+    required this.days,
+    required this.workerNames,
+    required this.logCount,
+  });
 
   final Project project;
-  final DailyWorkforce workforce;
+
+  /// 그 프로젝트의 날짜별 투입 인원 (최신순)
+  final List<DailyWorkforce> days;
+
+  /// 일지에 기록된 사람 (작성자 포함 · 중복 제거) — 카드의 '총 N명'
+  final Set<String> workerNames;
+
+  /// 그 프로젝트에 등록된 일지 수
+  final int logCount;
+
+  /// 가장 최근 날짜 (카드 정렬용)
+  DateTime get latestDay => days.first.day;
+
+  /// 일지가 기록된 날짜 수 — 카드의 '작업 N일'
+  int get workDayCount => days.where((DailyWorkforce d) => d.hasLog).length;
+}
+
+/// 대시보드 '자재 사용내역'의 프로젝트 블록 한 개 —
+/// 그 현장에서 쓴 자재를 품목별로 합산한 결과입니다.
+class _ProjectMaterials {
+  const _ProjectMaterials({
+    required this.project,
+    required this.summaries,
+    required this.logCount,
+  });
+
+  final Project project;
+
+  /// 품목(이름 + 단위)별 합계 — 처음 나온 순서
+  final List<MaterialSummary> summaries;
+
+  /// 자재가 적힌 일지 수
+  final int logCount;
 }
 
 /// 일지 목록에 등장한 작업자 이름 (작성자 포함 · 중복 제거)
@@ -8353,26 +8398,37 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
               state.projectById(_filterProjectId!)!,
           ];
 
-    // ── 일별 인원투입현황 ────────────────────────────────────────────────
-    // 현장별 '일별 출근 인원'(프로젝트 상세와 같은 집계)을 날짜로 모읍니다.
-    // 같은 날 여러 현장이면 현장마다의 인원을 더해 그날 전체 투입 인원이 됩니다.
-    final Map<DateTime, List<_DaySiteWorkforce>> daySites =
-        <DateTime, List<_DaySiteWorkforce>>{};
+    // ── 일별 인원투입현황 (프로젝트별) ────────────────────────────────
+    // 프로젝트마다 '일별 출근 인원'(프로젝트 상세와 같은 집계)을 모아
+    // 카드 한 장 안에 그 프로젝트의 날짜별 인원을 보여 줍니다.
+    final List<_ProjectWorkforce> workforceGroups = <_ProjectWorkforce>[];
     for (final Project project in scopeProjects) {
-      for (final DailyWorkforce day in state.dailyWorkforceForProject(project.id)) {
-        daySites
-            .putIfAbsent(day.day, () => <_DaySiteWorkforce>[])
-            .add(_DaySiteWorkforce(project: project, workforce: day));
-      }
+      final List<DailyWorkforce> days = state.dailyWorkforceForProject(project.id);
+      if (days.isEmpty) continue;
+      final List<SiteLog> projectLogs =
+          filtered.where((SiteLog l) => l.projectId == project.id).toList();
+      workforceGroups.add(
+        _ProjectWorkforce(
+          project: project,
+          days: days,
+          workerNames: workerNamesOfLogs(projectLogs),
+          logCount: projectLogs.length,
+        ),
+      );
     }
-    final List<DateTime> workDays = daySites.keys.toList()
-      ..sort((DateTime a, DateTime b) => b.compareTo(a));
+    // 최근에 인원이 기록된 현장이 먼저 오도록 (같으면 원래 현장 순서)
+    workforceGroups.sort((_ProjectWorkforce a, _ProjectWorkforce b) {
+      final int byDay = b.latestDay.compareTo(a.latestDay);
+      if (byDay != 0) return byDay;
+      return scopeProjects.indexOf(a.project) - scopeProjects.indexOf(b.project);
+    });
 
-    // 그날 등록된 일지 (날짜를 눌렀을 때 보여 줍니다)
-    final Map<DateTime, List<SiteLog>> dayLogs = <DateTime, List<SiteLog>>{};
-    for (final SiteLog log in filtered) {
-      dayLogs.putIfAbsent(dayOf(log.date), () => <SiteLog>[]).add(log);
-    }
+    // 일지가 기록된 날짜 (요약 숫자용 — 배정 인원만 있는 오늘은 빼고)
+    final Set<DateTime> loggedWorkDays = <DateTime>{
+      for (final _ProjectWorkforce group in workforceGroups)
+        for (final DailyWorkforce day in group.days)
+          if (day.hasLog) day.day,
+    };
 
     // ── 상단 요약 ────────────────────────────────────────────────────────
     final Set<String> workers = workerNamesOfLogs(filtered);
@@ -8388,13 +8444,25 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
         ? '아직 등록된 일지가 없습니다'
         : '${shortDate(firstWorkDay)} ~ ${shortDate(lastWorkDay!)} · 일지 ${filtered.length}건';
 
-    // ── 자재 사용내역 ────────────────────────────────────────────────────
-    final List<MaterialSummary> materials = summarizeMaterials(filtered);
-    final List<SiteLog> materialLogs =
-        filtered.where((SiteLog l) => l.materials.isNotEmpty).toList();
-    final int materialCount = filtered.fold<int>(
+    // ── 자재 사용내역 (프로젝트별 합산) ─────────────────────────────────
+    final List<_ProjectMaterials> materialGroups = <_ProjectMaterials>[];
+    for (final Project project in scopeProjects) {
+      final List<SiteLog> projectLogs =
+          filtered.where((SiteLog l) => l.projectId == project.id).toList();
+      final List<MaterialSummary> summaries = summarizeMaterials(projectLogs);
+      if (summaries.isEmpty) continue;
+      materialGroups.add(
+        _ProjectMaterials(
+          project: project,
+          summaries: summaries,
+          logCount:
+              projectLogs.where((SiteLog l) => l.materials.isNotEmpty).length,
+        ),
+      );
+    }
+    final int materialItemCount = materialGroups.fold<int>(
       0,
-      (int sum, SiteLog log) => sum + log.materials.length,
+      (int sum, _ProjectMaterials group) => sum + group.summaries.length,
     );
 
     // ── 현장 사진 ────────────────────────────────────────────────────────
@@ -8530,13 +8598,13 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
         ),
         const SizedBox(height: 22),
 
-        // ── ② 일별 인원투입현황 ──────────────────────────────────────────
+        // ── ② 일별 인원투입현황 (프로젝트별) ──────────────────────────
         SectionHeader(
           title: '일별 인원투입현황',
-          subtitle: '날짜를 누르면 그날 일지를 자세히 볼 수 있습니다',
+          subtitle: '현장(프로젝트)별로 일별 투입 인원을 모았습니다 · 날짜를 누르면 그날 일지가 열립니다',
           dense: true,
           trailing: Text(
-            '${workDays.length}일 · 최신순',
+            '${workforceGroups.length}곳 · ${loggedWorkDays.length}일',
             style: theme.textTheme.labelMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
@@ -8544,39 +8612,40 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
           ),
         ),
         const SizedBox(height: 10),
-        if (workDays.isEmpty)
+        if (workforceGroups.isEmpty)
           const EmptyState(
             icon: Icons.event_busy_outlined,
             title: '아직 인원투입 기록이 없습니다',
-            message: '직원 모드의 [현장 일지] 탭에서 일지를 저장하면 날짜별 투입 인원이 이곳에 나타납니다.',
+            message: '직원 모드의 [현장 일지] 탭에서 일지를 저장하면 현장별 일별 투입 인원이 이곳에 나타납니다.',
           )
         else
-          for (int i = 0; i < workDays.length; i++)
+          for (final _ProjectWorkforce group in workforceGroups)
             Padding(
-              padding: EdgeInsets.only(bottom: i == workDays.length - 1 ? 0 : 8),
-              child: _DashboardDayCard(
-                key: Key('dashboard-day-${workDays[i].year}-'
-                    '${workDays[i].month}-${workDays[i].day}'),
-                day: workDays[i],
-                sites: daySites[workDays[i]]!,
-                showSites: _filterProjectId == null,
-                onTap: () => _showDayLogs(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _DashboardProjectWorkforceCard(
+                key: Key('dashboard-project-${group.project.id}'),
+                group: group,
+                onDayTap: (DateTime day) => _showDayLogs(
                   context,
                   state,
-                  workDays[i],
-                  dayLogs[workDays[i]] ?? const <SiteLog>[],
+                  day,
+                  filtered
+                      .where((SiteLog l) =>
+                          l.projectId == group.project.id &&
+                          isSameDay(l.date, day))
+                      .toList(),
                 ),
               ),
             ),
         const SizedBox(height: 22),
 
-        // ── ③ 자재 사용내역 ──────────────────────────────────────────────
+        // ── ③ 자재 사용내역 (프로젝트별 합산) ──────────────────────────
         SectionHeader(
           title: '자재 사용내역',
-          subtitle: '일지에 적힌 자재를 품목별로 모았습니다',
+          subtitle: '현장(프로젝트)별로 품목을 합산해 한 블록씩 보여 줍니다',
           dense: true,
           trailing: Text(
-            '${materialCount}건',
+            '${materialGroups.length}곳 · 품목 ${materialItemCount}종',
             style: theme.textTheme.labelMedium?.copyWith(
               color: theme.colorScheme.onSurfaceVariant,
               fontWeight: FontWeight.w600,
@@ -8584,55 +8653,26 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
           ),
         ),
         const SizedBox(height: 10),
-        AppCard(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-          child: materials.isEmpty
-              ? Text(
-                  '아직 자재 사용내역이 없습니다. 현장 일지에 자재를 추가하면 품목별 합계가 이곳에 보입니다.',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    height: 1.4,
-                  ),
-                )
-              : Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      '품목별 합계',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: <Widget>[
-                        for (final MaterialSummary summary in materials)
-                          _MaterialTotalChip(summary: summary),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    const Divider(height: 1),
-                    const SizedBox(height: 12),
-                    Text(
-                      '일지별 사용내역',
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    for (int i = 0; i < materialLogs.length; i++) ...<Widget>[
-                      if (i > 0) const Divider(height: 18),
-                      _MaterialUsageLine(
-                        log: materialLogs[i],
-                        project: state.projectById(materialLogs[i].projectId),
-                      ),
-                    ],
-                  ],
-                ),
-        ),
+        if (materialGroups.isEmpty)
+          AppCard(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
+            child: Text(
+              '아직 자재 사용내역이 없습니다. 현장 일지에 자재를 추가하면 현장별 품목 합계가 이곳에 보입니다.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
+            ),
+          )
+        else
+          for (final _ProjectMaterials group in materialGroups)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: _DashboardProjectMaterialCard(
+                key: Key('dashboard-material-${group.project.id}'),
+                group: group,
+              ),
+            ),
         const SizedBox(height: 22),
 
         // ── ④ 현장 사진 ──────────────────────────────────────────────────
@@ -9288,194 +9328,251 @@ class _MiniStatDivider extends StatelessWidget {
   }
 }
 
-/// 대시보드 '일별 인원투입현황' 한 줄 —
-/// 날짜(요일) · [오늘] 표시 · 오른쪽 큰 N명 배지 · 현장/이름 칩
-class _DashboardDayCard extends StatelessWidget {
-  const _DashboardDayCard({
+/// 대시보드 '일별 인원투입현황' 프로젝트 카드 —
+/// 위에 프로젝트명 · 상태 · 요약(일지/작업일수 · 총 인원)을 두고,
+/// 아래에 그 프로젝트의 날짜별 투입 인원을 한 줄씩 보여 줍니다.
+class _DashboardProjectWorkforceCard extends StatelessWidget {
+  const _DashboardProjectWorkforceCard({
     super.key,
-    required this.day,
-    required this.sites,
-    required this.showSites,
+    required this.group,
+    required this.onDayTap,
+  });
+
+  final _ProjectWorkforce group;
+
+  /// 날짜 줄을 누르면 그 프로젝트·그날의 일지를 엽니다.
+  final ValueChanged<DateTime> onDayTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final DateTime today = dayOf(DateTime.now());
+
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(14, 13, 14, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          // ── 카드 상단 — 프로젝트명 · 상태 ────────────────────────────
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                width: 26,
+                height: 26,
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary.withAlpha(24),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(
+                  Icons.apartment_rounded,
+                  size: 15,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  group.project.name,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              ProjectStatusPill(status: group.project.status),
+            ],
+          ),
+          const SizedBox(height: 6),
+          // ── 요약 — 작업 일수 · 일지 수 · 총 인원 ─────────────────────
+          Padding(
+            padding: const EdgeInsets.only(left: 34),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '일지 ${group.logCount}건 · 작업 ${group.workDayCount}일',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '총 ${group.workerNames.length}명',
+                  maxLines: 1,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 9),
+          Divider(height: 1, color: theme.colorScheme.outlineVariant),
+          // ── 일별 인원 — 이 프로젝트의 날짜별 한 줄 ───────────────────
+          for (int i = 0; i < group.days.length; i++)
+            _buildDayRow(group.days[i], i > 0, today),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDayRow(DailyWorkforce day, bool showTopDivider, DateTime today) {
+    return _ProjectDayRow(
+      key: Key('dashboard-project-day-${group.project.id}-'
+          '${day.day.year}-${day.day.month}-${day.day.day}'),
+      workforce: day,
+      isToday: isSameDay(day.day, today),
+      showTopDivider: showTopDivider,
+      onTap: () => onDayTap(day.day),
+    );
+  }
+}
+
+/// 프로젝트 카드 안의 하루 투입 인원 한 줄 —
+/// `12월 2일 (수) [오늘] · 8명` (이름은 아래 한 줄로)
+class _ProjectDayRow extends StatelessWidget {
+  const _ProjectDayRow({
+    super.key,
+    required this.workforce,
+    required this.isToday,
+    required this.showTopDivider,
     required this.onTap,
   });
 
-  final DateTime day;
-  final List<_DaySiteWorkforce> sites;
-
-  /// 전체 보기일 때 현장별 칩을 함께 보여 줍니다. (현장 하나만 고르면 이름 칩만)
-  final bool showSites;
+  final DailyWorkforce workforce;
+  final bool isToday;
+  final bool showTopDivider;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final bool isToday = isSameDay(day, dayOf(DateTime.now()));
+    final DailyWorkforce day = workforce;
 
-    int total = 0;
-    int logCount = 0;
-    bool hasLog = false;
-    final List<String> names = <String>[];
-    for (final _DaySiteWorkforce site in sites) {
-      total += site.workforce.workerCount;
-      logCount += site.workforce.logCount;
-      hasLog = hasLog || site.workforce.hasLog;
-      for (final String name in site.workforce.names) {
-        if (!names.contains(name)) names.add(name);
-      }
-    }
-    final int siteCount = sites.where((_DaySiteWorkforce s) => s.workforce.hasLog).length;
+    final String detail = !day.hasLog
+        ? '일지 없음 · 배정 인원'
+        : <String>[
+            if (day.names.isNotEmpty) day.names.join(' · '),
+            if (day.logCount > 1) '일지 ${day.logCount}건',
+          ].join(' · ');
 
-    final String summary = hasLog
-        ? '일지 $logCount건'
-            '${showSites && siteCount > 1 ? ' · 현장 $siteCount곳' : ''}'
-            '${names.isEmpty ? '' : ' · 이름 ${names.length}명 기록'}'
-        : '아직 일지 없음 · 배정 인원';
-
-    return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
-      borderRadius: BorderRadius.circular(14),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Icon(
-                    hasLog
-                        ? Icons.event_note_rounded
-                        : Icons.event_available_rounded,
-                    size: 15,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            formatKoreanDate(day),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.labelMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.2,
+    return Column(
+      children: <Widget>[
+        if (showTopDivider)
+          Divider(height: 1, color: theme.colorScheme.outlineVariant),
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Icon(
+                      day.hasLog
+                          ? Icons.event_note_rounded
+                          : Icons.event_available_rounded,
+                      size: 14,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              compactKoreanDate(day.day),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.2,
+                              ),
                             ),
                           ),
-                        ),
-                        if (isToday) ...<Widget>[
-                          const SizedBox(width: 6),
-                          const StatusPill(
-                            label: '오늘',
-                            color: kReflectedColor,
-                            icon: Icons.today_rounded,
-                          ),
+                          if (isToday) ...<Widget>[
+                            const SizedBox(width: 6),
+                            const StatusPill(
+                              label: '오늘',
+                              color: kReflectedColor,
+                              icon: Icons.today_rounded,
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _DayWorkerBadge(
+                      count: day.workerCount,
+                      isAssignedOnly: !day.hasLog,
+                    ),
+                  ],
+                ),
+                if (detail.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 3),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 20),
+                    child: Text(
+                      detail,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        fontSize: 11,
+                      ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  _WorkerCountBadge(count: total),
                 ],
-              ),
-              const SizedBox(height: 3),
-              Text(
-                summary,
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontSize: 11,
-                ),
-              ),
-              if (showSites) ...<Widget>[
-                const SizedBox(height: 9),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: <Widget>[
-                    for (final _DaySiteWorkforce site in sites)
-                      _SiteCountChip(
-                        name: site.project.name,
-                        count: site.workforce.workerCount,
-                        hasLog: site.workforce.hasLog,
-                      ),
-                  ],
-                ),
               ],
-              if (names.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: <Widget>[
-                    for (final String name in names) _WorkerNameChip(name: name),
-                  ],
-                ),
-              ],
-            ],
+            ),
           ),
         ),
-      ),
+      ],
     );
   }
 }
 
-/// 하루 안의 현장 칩 — '하남 A-2 물류센터 신축 8명'
-class _SiteCountChip extends StatelessWidget {
-  const _SiteCountChip({
-    required this.name,
-    required this.count,
-    required this.hasLog,
-  });
+/// 날짜 줄 오른쪽의 인원 배지 — `8명` (일지가 없으면 `배정 8명`)
+class _DayWorkerBadge extends StatelessWidget {
+  const _DayWorkerBadge({required this.count, required this.isAssignedOnly});
 
-  final String name;
   final int count;
-  final bool hasLog;
+  final bool isAssignedOnly;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
+        color: scheme.primary.withAlpha(isAssignedOnly ? 14 : 22),
         borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(
-            Icons.apartment_rounded,
-            size: 11,
-            color: theme.colorScheme.primary,
-          ),
-          const SizedBox(width: 3),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 150),
-            child: Text(
-              name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelSmall?.copyWith(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: theme.colorScheme.onSurface,
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
-          Text(
-            hasLog ? '$count명' : '배정 $count명',
-            style: theme.textTheme.labelSmall?.copyWith(
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              color: theme.colorScheme.primary,
-            ),
-          ),
-        ],
+      child: Text(
+        isAssignedOnly ? '배정 $count명' : '$count명',
+        maxLines: 1,
+        style: theme.textTheme.labelMedium?.copyWith(
+          color: scheme.primary,
+          fontWeight: FontWeight.w800,
+          fontSize: 12.5,
+        ),
       ),
     );
   }
@@ -9528,56 +9625,69 @@ class _MaterialTotalChip extends StatelessWidget {
   }
 }
 
-/// 일지 한 건의 자재 사용내역 줄 — '12.02 · 하남 A-2 물류센터 신축 / 시멘트 40포 · 철근 12톤'
-class _MaterialUsageLine extends StatelessWidget {
-  const _MaterialUsageLine({required this.log, required this.project});
+/// 대시보드 '자재 사용내역' 프로젝트 블록 —
+/// 한 현장에서 쓴 자재를 품목별로 합산해 한 카드에 모아 보여 줍니다.
+class _DashboardProjectMaterialCard extends StatelessWidget {
+  const _DashboardProjectMaterialCard({super.key, required this.group});
 
-  final SiteLog log;
-  final Project? project;
+  final _ProjectMaterials group;
 
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(top: 10),
-      child: Row(
+
+    return AppCard(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 13),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          SizedBox(
-            width: 44,
-            child: Text(
-              shortDate(log.date),
-              style: theme.textTheme.labelSmall?.copyWith(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w800,
-                color: theme.colorScheme.onSurfaceVariant,
+          Row(
+            children: <Widget>[
+              Icon(
+                Icons.inventory_2_outlined,
+                size: 15,
+                color: theme.colorScheme.primary,
               ),
-            ),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  project?.name ?? '현장',
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  group.project.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: theme.colorScheme.onSurface,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
                   ),
                 ),
-                const SizedBox(height: 3),
-                Text(
-                  log.materials.map((MaterialUsage m) => m.label).join(' · '),
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    fontSize: 11.5,
-                    height: 1.4,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '품목 ${group.summaries.length}종',
+                maxLines: 1,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.primary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
                 ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: <Widget>[
+              for (final MaterialSummary summary in group.summaries)
+                _MaterialTotalChip(summary: summary),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '일지 ${group.logCount}건에서 사용',
+            maxLines: 1,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: theme.colorScheme.outline,
+              fontSize: 10.5,
             ),
           ),
         ],

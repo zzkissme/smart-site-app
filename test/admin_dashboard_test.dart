@@ -1,9 +1,11 @@
-// 관리자 대시보드 개편 테스트
+// 관리자 대시보드 개편 테스트 (프로젝트별 일별 인원 · 프로젝트별 자재 통합)
 //
 // · 상단 요약에 '총 인원' · '작업 일수'가 맨 앞에 보이는지
-// · 그 아래 '일별 인원투입현황'이 날짜별 큰 N명 배지로 보이는지
-// · 하단 '자재 사용내역' 과 '현장 사진' 이 보이고 사진이 크게 보기로 열리는지
-// · 프로젝트 필터(전체 / 현장별)를 고르면 모든 숫자·목록이 그 현장 기준으로 바뀌는지
+// · '일별 인원투입현황'이 프로젝트 카드별로 묶이고, 카드 안에 그 프로젝트의
+//   날짜별 인원(12월 2일 (수) · 8명)이 보이는지
+// · '자재 사용내역'이 프로젝트별 블록 하나씩으로 합산되어 보이는지
+// · '현장 사진' 과 '오늘 직원별 출근 현황' 이 그대로 남아 있는지
+// · 프로젝트 필터(전체 / 현장별)를 고르면 그 프로젝트 카드만 남는지
 // · 좁은 휴대폰 폭(360dp)에서 끝까지 스크롤해도 오버플로가 없는지
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,21 +38,35 @@ DateTime _today() {
   return DateTime(now.year, now.month, now.day);
 }
 
-Finder _dayCard(DateTime day) => find.byKey(
-      Key('dashboard-day-${day.year}-${day.month}-${day.day}'),
+const List<String> _weekdays = <String>['월', '화', '수', '목', '금', '토', '일'];
+
+/// 대시보드 날짜 줄의 짧은 표기 — '12월 2일 (수)'
+String _compactDate(DateTime date) {
+  final String body =
+      '${date.month}월 ${date.day}일 (${_weekdays[date.weekday - 1]})';
+  return date.year == DateTime.now().year ? body : '${date.year}년 $body';
+}
+
+Finder _projectCard(String projectId) =>
+    find.byKey(Key('dashboard-project-$projectId'));
+
+Finder _projectDayRow(String projectId, DateTime day) => find.byKey(
+      Key('dashboard-project-day-$projectId-'
+          '${day.year}-${day.month}-${day.day}'),
     );
 
-String _koreanDate(DateTime date) =>
-    '${date.year}년 ${date.month}월 ${date.day}일 '
-    '(${const <String>['월', '화', '수', '목', '금', '토', '일'][date.weekday - 1]})';
+Finder _materialCard(String projectId) =>
+    find.byKey(Key('dashboard-material-$projectId'));
 
 void main() {
-  testWidgets('대시보드가 총 인원·작업 일수 → 일별 인원투입현황 → 자재 → 사진 순서로 보인다',
+  testWidgets('대시보드가 총 인원·작업 일수 → 프로젝트별 일별 인원 → 자재 → 사진 순서로 보인다',
       (WidgetTester tester) async {
     await _setSize(tester, const Size(430, 3000));
     await _openDashboard(tester);
 
     final DateTime today = _today();
+    final DateTime yesterday = today.subtract(const Duration(days: 1));
+    final DateTime twoDaysAgo = today.subtract(const Duration(days: 2));
 
     // ── ① 상단 요약 ───────────────────────────────────────────────────
     expect(find.text('총 인원'), findsOneWidget);
@@ -61,52 +77,128 @@ void main() {
     expect(_summaryValue('dashboard-summary-days', '4'), findsOneWidget);
     expect(find.textContaining('오늘 출근 3명'), findsOneWidget);
 
-    // ── ② 일별 인원투입현황 ──────────────────────────────────────────
+    // ── ② 일별 인원투입현황 — 프로젝트 카드별 ────────────────────────
     expect(find.text('일별 인원투입현황'), findsOneWidget);
-    // 오늘은 하남(8명) + 판교(4명) = 12명
+
+    // 하남 A-2 물류센터 신축 카드 — 요약 + 오늘/어제 일별 인원
+    final Finder hannam = _projectCard('p1');
+    expect(hannam, findsOneWidget);
     expect(
-      find.descendant(of: _dayCard(today), matching: find.text('12명')),
+      find.descendant(of: hannam, matching: find.text('하남 A-2 물류센터 신축')),
       findsOneWidget,
     );
-    // 하루에 여러 현장이면 현장별 인원 칩이 함께 보입니다.
     expect(
-      find.descendant(of: _dayCard(today), matching: find.text('8명')),
+      find.descendant(of: hannam, matching: find.text('일지 2건 · 작업 2일')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: hannam, matching: find.text('총 4명')),
+      findsOneWidget,
+    );
+    // 오늘 8명 · 어제 7명이 이 카드 안의 날짜 줄에 보입니다.
+    expect(
+      find.descendant(
+        of: _projectDayRow('p1', today),
+        matching: find.text('8명'),
+      ),
       findsOneWidget,
     );
     expect(
       find.descendant(
-        of: _dayCard(today.subtract(const Duration(days: 1))),
+        of: _projectDayRow('p1', today),
+        matching: find.text(_compactDate(today)),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: _projectDayRow('p1', yesterday),
         matching: find.text('7명'),
       ),
-      findsWidgets,
-      reason: '어제는 큰 7명 배지와 현장 칩에 함께 보입니다',
+      findsOneWidget,
+    );
+    expect(find.text(_compactDate(yesterday)), findsOneWidget);
+
+    // 성남 판교 근생 신축 카드 — 오늘 4명 · 그저께 3명
+    final Finder gyeongsan = _projectCard('p2');
+    expect(gyeongsan, findsOneWidget);
+    expect(
+      find.descendant(of: gyeongsan, matching: find.text('총 3명')),
+      findsOneWidget,
     );
     expect(
       find.descendant(
-        of: _dayCard(today.subtract(const Duration(days: 2))),
+        of: _projectDayRow('p2', today),
+        matching: find.text('4명'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: _projectDayRow('p2', twoDaysAgo),
         matching: find.text('3명'),
       ),
-      findsWidgets,
+      findsOneWidget,
     );
-    expect(find.text('오늘'), findsOneWidget);
-    expect(find.textContaining('하남 A-2 물류센터 신축'), findsWidgets);
+    // 날짜 칩이 카드마다 따로 있으므로 '오늘' 표시도 카드 수만큼 보입니다.
+    expect(find.text('오늘'), findsNWidgets(2));
 
-    // ── ③ 자재 사용내역 ──────────────────────────────────────────────
+    // ── ③ 자재 사용내역 — 프로젝트별 한 블록 ─────────────────────────
     expect(find.text('자재 사용내역'), findsOneWidget);
-    // 품목별 합계 — 시멘트 40포 + 28포 = 68포, 철근 12톤 + 4톤 = 16톤
-    expect(find.text('68포'), findsOneWidget);
-    expect(find.text('16톤'), findsOneWidget);
-    expect(find.text('전선 300m'), findsOneWidget);
+    // 하남: 시멘트 40+28=68포 · 철근 12톤 · 합판 30장 · 모래 3.5톤
+    final Finder hannamMaterials = _materialCard('p1');
+    expect(hannamMaterials, findsOneWidget);
+    expect(
+      find.descendant(of: hannamMaterials, matching: find.text('68포')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: hannamMaterials, matching: find.text('12톤')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: hannamMaterials, matching: find.text('30장')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: hannamMaterials, matching: find.text('3.5톤')),
+      findsOneWidget,
+    );
+    // 판교: 목재 25장 · 못 5kg · 레미콘 6대 · 철근 4톤
+    final Finder gyeongsanMaterials = _materialCard('p2');
+    expect(
+      find.descendant(of: gyeongsanMaterials, matching: find.text('25장')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: gyeongsanMaterials, matching: find.text('6대')),
+      findsOneWidget,
+    );
+    // 같은 철근이라도 프로젝트별로 따로 합산됩니다. (하남 12톤 · 판교 4톤)
+    expect(
+      find.descendant(of: gyeongsanMaterials, matching: find.text('4톤')),
+      findsOneWidget,
+    );
+    // 서초: 전선 300m
+    expect(
+      find.descendant(of: _materialCard('p3'), matching: find.text('300m')),
+      findsOneWidget,
+    );
+    // 전체 합산(16톤)은 더 이상 쓰지 않습니다.
+    expect(find.text('16톤'), findsNothing);
 
     // ── ④ 현장 사진 ──────────────────────────────────────────────────
     expect(find.text('현장 사진'), findsOneWidget);
     expect(find.text('9장'), findsOneWidget);
     expect(find.byType(PhotoThumb), findsNWidgets(9));
 
+    // ── ⑤ 오늘 직원별 출근 현황 ──────────────────────────────────────
+    expect(find.text('오늘 직원별 출근 현황'), findsOneWidget);
+
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('프로젝트 필터를 고르면 총 인원·작업 일수·자재·사진이 그 현장 기준으로 바뀐다',
+  testWidgets('프로젝트 필터를 고르면 그 프로젝트 카드·자재·사진만 남는다',
       (WidgetTester tester) async {
     // 칩이 모두 한 화면에 보이도록 넓게 그립니다. (좁은 폭은 아래 테스트에서 확인)
     await _setSize(tester, const Size(900, 3000));
@@ -119,32 +211,47 @@ void main() {
     expect(_summaryValue('dashboard-summary-workers', '3'), findsOneWidget);
     expect(_summaryValue('dashboard-summary-days', '2'), findsOneWidget);
 
-    // 오늘 이 현장 투입 4명 한 줄만 남습니다. (하남 8명 줄은 사라집니다)
+    // 인원투입현황에는 판교 카드만, 그 안에 오늘 4명 · 그저께 3명
     final DateTime today = _today();
+    expect(_projectCard('p2'), findsOneWidget);
+    expect(_projectCard('p1'), findsNothing);
+    expect(_projectCard('p3'), findsNothing);
     expect(
-      find.descendant(of: _dayCard(today), matching: find.text('4명')),
+      find.descendant(
+        of: _projectDayRow('p2', today),
+        matching: find.text('4명'),
+      ),
       findsOneWidget,
     );
-    expect(find.text('12명'), findsNothing);
-    expect(find.text('8명'), findsNothing);
-    expect(_dayCard(today.subtract(const Duration(days: 1))), findsNothing);
+    expect(
+      find.descendant(
+        of: _projectDayRow('p2', today.subtract(const Duration(days: 1))),
+        matching: find.text('7명'),
+      ),
+      findsNothing,
+    );
 
-    // 자재·사진도 이 현장 것만 — 시멘트(하남)는 빠지고 목재 25장이 남습니다.
+    // 자재·사진도 이 현장 것만 — 하남의 시멘트 68포는 빠지고 목재 25장이 남습니다.
+    expect(_materialCard('p2'), findsOneWidget);
+    expect(_materialCard('p1'), findsNothing);
     expect(find.text('68포'), findsNothing);
-    expect(find.text('25장'), findsOneWidget);
-    expect(find.text('4장'), findsOneWidget);
+    expect(
+      find.descendant(of: _materialCard('p2'), matching: find.text('25장')),
+      findsOneWidget,
+    );
     expect(find.byType(PhotoThumb), findsNWidgets(4));
 
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('일별 인원투입현황의 날짜를 누르면 그날 일지 상세가 열린다', (WidgetTester tester) async {
+  testWidgets('프로젝트 카드의 날짜 줄을 누르면 그 프로젝트·그날 일지 상세가 열린다',
+      (WidgetTester tester) async {
     await _setSize(tester, const Size(430, 3000));
     await _openDashboard(tester);
 
-    // 어제는 일지가 한 건뿐이라 바로 상세가 열립니다.
+    // 어제는 하남 현장 일지 한 건뿐이라 바로 상세가 열립니다.
     final DateTime yesterday = _today().subtract(const Duration(days: 1));
-    await tester.tap(find.text(_koreanDate(yesterday)));
+    await tester.tap(_projectDayRow('p1', yesterday));
     await tester.pumpAndSettle();
 
     expect(find.text('투입 인원'), findsOneWidget);
@@ -205,7 +312,7 @@ void main() {
       ),
       SiteLog(
         id: 'l2',
-        projectId: 'p1',
+        projectId: 'p2',
         date: today,
         author: '이수진',
         workerCount: 2,
@@ -217,11 +324,38 @@ void main() {
       ),
     ];
 
-    final List<MaterialSummary> summary = summarizeMaterials(logs);
+    // 한 프로젝트 안에서만 합산합니다.
+    final List<MaterialSummary> p1Summary =
+        summarizeMaterials(logs.where((SiteLog l) => l.projectId == 'p1').toList());
     expect(
-      summary.map((MaterialSummary m) => m.label).toList(),
-      <String>['시멘트 68포', '철근 1.2톤', '모래 3.5톤'],
+      p1Summary.map((MaterialSummary m) => m.label).toList(),
+      <String>['시멘트 40포', '철근 1.2톤'],
     );
+
+    final List<MaterialSummary> p2Summary =
+        summarizeMaterials(logs.where((SiteLog l) => l.projectId == 'p2').toList());
+    expect(
+      p2Summary.map((MaterialSummary m) => m.label).toList(),
+      <String>['시멘트 28포', '모래 3.5톤'],
+    );
+
+    // 같은 현장 안의 여러 일지는 더합니다.
+    final List<MaterialSummary> merged = summarizeMaterials(<SiteLog>[
+      logs.first,
+      SiteLog(
+        id: 'l3',
+        projectId: 'p1',
+        date: today,
+        author: '최영호',
+        workerCount: 1,
+        createdAt: today,
+        materials: const <MaterialUsage>[
+          MaterialUsage(name: '시멘트', quantity: 28, unit: '포'),
+        ],
+      ),
+    ]);
+    expect(merged.first.label, '시멘트 68포');
+
     expect(workerNamesOfLogs(logs).length, 2);
     expect(workDayCountOfLogs(logs), 1);
   });
