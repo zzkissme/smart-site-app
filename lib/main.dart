@@ -9112,8 +9112,6 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
             InfoLine(icon: Icons.place_outlined, text: project.address),
             const SizedBox(height: 6),
             InfoLine(icon: Icons.business_center_outlined, text: project.client),
-            const SizedBox(height: 6),
-            InfoLine(icon: Icons.business_center_outlined, text: project.client),
             const SizedBox(height: 16),
             Row(
               children: <Widget>[
