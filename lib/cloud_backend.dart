@@ -13,22 +13,26 @@
 //    users/{uid}                            계정 (email, name, role, companyId, jobTitle)
 //    companies/{companyId}/projects/{id}     현장
 //    companies/{companyId}/attendance/{id}   출근 기록
-//    companies/{companyId}/daily_logs/{id}   현장 일지
+//    companies/{companyId}/daily_logs/{id}   현장 일지 (사진은 메타데이터만)
+//    companies/{companyId}/daily_logs/{logId}/photos/{photoId}
+//                                           사진 1장 = 문서 1개
+//                                           { base64, label, order, createdAt }
 //
-//  Firebase Storage 구조 (현장 일지 사진)
-//    companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg
-//    → 업로드 후 받은 다운로드 URL 을 daily_logs 문서의 photoUrls(와
-//      photos[].url) 에 저장합니다.
+//  무료 Firebase(Spark) 요금제는 Cloud Storage 를 쓸 수 없어서(firebase_storage
+//  제거) 사진 데이터를 Firestore 문서에 base64 문자열로 저장합니다. Firestore
+//  문서 하나는 1MB 를 넘을 수 없으므로, 사진 한 장은 압축해 약 250KB 이하로
+//  만들고(lib/photo_codec.dart) 사진마다 문서를 따로 만들어 일지 문서는 가볍게
+//  둡니다. 일지 문서에는 photoCount · photoLabels 같은 메타데이터만 남습니다.
 // =============================================================================
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 
 import 'firebase_options.dart';
 
@@ -95,6 +99,73 @@ class CloudSession {
   final CloudCompany company;
 }
 
+/// 일지에 저장할 사진 한 장 — 화면에서 고르고 압축까지 끝난 JPEG 바이트.
+///
+/// Firestore `photos` 서브컬렉션 문서로는
+/// `{ base64, label, order, createdAt }` 으로 저장됩니다.
+class CloudPhotoUpload {
+  const CloudPhotoUpload({
+    required this.id,
+    required this.label,
+    required this.order,
+    required this.bytes,
+    this.createdAt,
+  });
+
+  final String id;
+  final String label;
+  final int order;
+  final Uint8List bytes;
+  final DateTime? createdAt;
+
+  Map<String, dynamic> toMap() => <String, dynamic>{
+        'base64': base64Encode(bytes),
+        'label': label,
+        'order': order,
+        'createdAt': Timestamp.fromDate(createdAt ?? DateTime.now()),
+      };
+}
+
+/// Firestore `daily_logs/{logId}/photos/{photoId}` 문서 한 개
+class CloudLogPhoto {
+  const CloudLogPhoto({
+    required this.id,
+    required this.label,
+    required this.order,
+    required this.base64,
+    this.createdAt,
+  });
+
+  final String id;
+
+  /// 사진 설명 (일지 화면의 캐션 = label)
+  final String label;
+  final int order;
+  final String base64;
+  final DateTime? createdAt;
+
+  /// base64 문자열을 실제 사진 바이트로 돌려줍니다. (깨져 있으면 빈 값)
+  Uint8List get bytes {
+    try {
+      return base64Decode(base64);
+    } catch (_) {
+      return Uint8List(0);
+    }
+  }
+
+  static CloudLogPhoto? fromMap(String id, Map<String, dynamic> data) {
+    final Object? raw = data['base64'];
+    if (raw is! String || raw.isEmpty) return null;
+    return CloudLogPhoto(
+      id: id,
+      label: (data['label'] as String?) ?? '',
+      order: (data['order'] as num?)?.toInt() ?? 0,
+      base64: raw,
+      createdAt: cloudDateTime(data['createdAt']),
+    );
+  }
+}
+
 // -----------------------------------------------------------------------------
 // 백엔드
 // -----------------------------------------------------------------------------
@@ -103,14 +174,11 @@ class CloudBackend {
   CloudBackend({
     FirebaseAuth? auth,
     FirebaseFirestore? firestore,
-    FirebaseStorage? storage,
   })  : _auth = auth ?? FirebaseAuth.instance,
-        _db = firestore ?? FirebaseFirestore.instance,
-        _storage = storage ?? FirebaseStorage.instance;
+        _db = firestore ?? FirebaseFirestore.instance;
 
   final FirebaseAuth _auth;
   final FirebaseFirestore _db;
-  final FirebaseStorage _storage;
 
   /// Firebase 앱 초기화 후 백엔드를 만듭니다. (main 에서 한 번)
   static Future<CloudBackend> initialize() async {
@@ -474,51 +542,112 @@ class CloudBackend {
         .set(data, SetOptions(merge: true));
   }
 
-  /// 현장 일지 사진 여러 장을 Firebase Storage 에 올리고 다운로드 URL 을 돌려줍니다.
+  /// 현장 일지 사진을 `daily_logs/{logId}/photos` 서브컬렉션에 사진 1장당
+  /// 문서 1개로 저장하고, 그러고 나서 일지 문서(메타데이터)를 씁니다.
   ///
-  /// 경로: `companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg`
-  /// [onProgress] 는 (올린 장 수, 지금 장의 진행률 0~1) 을 받습니다.
-  /// Storage 가 사용 설정되지 않았거나 보안 규칙이 막으면 [CloudException] 을 던집니다.
-  Future<List<String>> uploadLogPhotos({
+  /// · 사진 문서: `{ base64, label, order, createdAt }` (JPEG · 약 250KB 이하)
+  /// · 일지 문서: [data] — photoCount · photoLabels 같은 메타데이터만
+  /// · 사진 저장에 실패하면 이미 쓴 사진 문서를 되돌리고 한국어 안내를 답니다.
+  /// · [onProgress] 는 (올린 장 수, 지금 장의 진행률 0~1) 을 받습니다.
+  Future<void> saveDailyLogWithPhotos({
     required String companyId,
     required String logId,
-    required List<Uint8List> photos,
+    required Map<String, dynamic> data,
+    required List<CloudPhotoUpload> photos,
     void Function(int uploadedCount, double currentFileFraction)? onProgress,
   }) async {
-    final List<String> downloadUrls = <String>[];
-    for (int i = 0; i < photos.length; i++) {
-      final String path = 'companies/$companyId/daily_logs/$logId/'
-          '${i}_${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final Reference ref = _storage.ref(path);
-      try {
-        final UploadTask task = ref.putData(
-          photos[i],
-          SettableMetadata(contentType: 'image/jpeg'),
-        );
-        task.snapshotEvents.listen(
-          (TaskSnapshot snapshot) {
-            final int total = snapshot.totalBytes;
-            if (total <= 0) return;
-            onProgress?.call(i, snapshot.bytesTransferred / total);
-          },
-          onError: (Object _) {
-            // 최종 오류는 아래 await task 에서 잡습니다.
-          },
-        );
-        await task;
-        downloadUrls.add(await ref.getDownloadURL());
+    final CollectionReference<Map<String, dynamic>> photosRef = _db
+        .collection('companies')
+        .doc(companyId)
+        .collection('daily_logs')
+        .doc(logId)
+        .collection('photos');
+
+    final List<String> writtenPhotoIds = <String>[];
+    try {
+      for (int i = 0; i < photos.length; i++) {
+        final CloudPhotoUpload photo = photos[i];
+        final Map<String, dynamic> fields = photo.toMap();
+        final int base64Length = (fields['base64'] as String).length;
+        if (base64Length > 900 * 1024) {
+          // 정상 경로에서는 나오지 않습니다(압축 후 약 340KB). 방어용 확인.
+          throw const CloudException(
+            'photo-too-large',
+            '사진 한 장이 저장 가능한 크기를 넘었습니다. 다른 사진을 골라 주세요.',
+          );
+        }
+        await photosRef.doc(photo.id).set(fields);
+        writtenPhotoIds.add(photo.id);
         onProgress?.call(i + 1, 0);
-      } on FirebaseException catch (error) {
-        throw CloudException(
-          'storage-${error.code}',
-          friendlyStorageError(error),
-        );
-      } catch (error) {
-        throw CloudException('storage-failed', friendlyStorageError(error));
       }
+      onProgress?.call(photos.length, 1);
+      await _db
+          .collection('companies')
+          .doc(companyId)
+          .collection('daily_logs')
+          .doc(logId)
+          .set(data, SetOptions(merge: true));
+    } catch (error) {
+      // 일지 문서를 남기지 못했으면 올리던 사진 문서도 되돌립니다.
+      for (final String photoId in writtenPhotoIds) {
+        try {
+          await photosRef.doc(photoId).delete();
+        } catch (_) {
+          // 정리 실패는 무시 — 원래 오류를 알립니다.
+        }
+      }
+      throw _photoCloudException(error);
     }
-    onProgress?.call(photos.length, 1);
-    return downloadUrls;
+  }
+
+  /// 일지 하나의 사진들을 `photos` 서브컬렉션에서 `order` 순서로 읽어 옵니다.
+  /// (base64 는 그대로 담아 두고, 화면 쪽에서 바이트로 복원합니다)
+  Future<List<CloudLogPhoto>> loadLogPhotos({
+    required String companyId,
+    required String logId,
+  }) async {
+    try {
+      final QuerySnapshot<Map<String, dynamic>> snapshot = await _db
+          .collection('companies')
+          .doc(companyId)
+          .collection('daily_logs')
+          .doc(logId)
+          .collection('photos')
+          .orderBy('order')
+          .get();
+      final List<CloudLogPhoto> photos = <CloudLogPhoto>[];
+      for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+          in snapshot.docs) {
+        final CloudLogPhoto? photo = CloudLogPhoto.fromMap(doc.id, doc.data());
+        if (photo != null) photos.add(photo);
+      }
+      return photos;
+    } catch (error) {
+      throw _photoCloudException(error);
+    }
+  }
+
+  /// 일지 하나의 사진 문서를 모두 지웁니다. (일지 삭제 · 다시 저장할 때)
+  Future<void> deleteLogPhotos({
+    required String companyId,
+    required String logId,
+  }) async {
+    final QuerySnapshot<Map<String, dynamic>> snapshot = await _db
+        .collection('companies')
+        .doc(companyId)
+        .collection('daily_logs')
+        .doc(logId)
+        .collection('photos')
+        .get();
+    for (final QueryDocumentSnapshot<Map<String, dynamic>> doc
+        in snapshot.docs) {
+      await doc.reference.delete();
+    }
+  }
+
+  CloudException _photoCloudException(Object error) {
+    if (error is CloudException) return error;
+    return CloudException('photo-save-failed', friendlyPhotoError(error));
   }
 
   // ── 변환 ───────────────────────────────────────────────────────────────────
@@ -603,40 +732,37 @@ String friendlyAuthError(String code) {
   }
 }
 
-/// Firebase Storage 오류 → 한국어 안내
+/// 사진 저장(Firestore) 오류 → 한국어 안내
 ///
-/// 웹에서 버킷이 없거나 Storage 를 아직 사용 설정하지 않으면 오류 코드가
-/// `unknown` 으로 오고 메시지에 404 가 들어오는 경우가 있어 그 경우도 안내합니다.
-String friendlyStorageError(Object error) {
+/// Storage 를 쓰지 않고 사진을 Firestore 문서(base64)로 저장하므로, 문서 크기
+/// 한도(1MB) · 권한 · 네트워크처럼 실제로 생길 수 있는 오류를 안내합니다.
+String friendlyPhotoError(Object error) {
   if (error is CloudException) return error.message;
   if (error is FirebaseException) {
     final String detail = error.message ?? '';
+    final String lower = detail.toLowerCase();
     switch (error.code) {
-      case 'unauthorized':
       case 'permission-denied':
-        return '사진 저장 권한이 없습니다. Firebase Storage 보안 규칙에서 로그인한 사용자의 업로드를 허용해 주세요. (${error.code})';
-      case 'bucket-not-found':
-      case 'not-found':
-      case 'object-not-found':
-        return '사진 저장 공간(Storage 버킷)을 찾을 수 없습니다. Firebase 콘솔 > Storage 에서 사용 설정했는지 확인해 주세요. (${error.code})';
-      case 'quota-exceeded':
-        return '저장 공간 한도를 초과했습니다. Firebase 요금제 · 사용량을 확인해 주세요. (${error.code})';
-      case 'canceled':
-        return '사진 업로드가 취소되었습니다. (${error.code})';
-      case 'retry-limit-exceeded':
-        return '사진 업로드가 시간 안에 끝나지 않았습니다. 네트워크를 확인한 뒤 다시 시도해 주세요. (${error.code})';
-      case 'unknown':
-        if (detail.contains('404') ||
-            detail.toLowerCase().contains('not found') ||
-            detail.toLowerCase().contains('bucket')) {
-          return 'Firebase Storage 가 아직 사용 설정되지 않았거나 버킷 주소가 다릅니다. Firebase 콘솔 > Storage 에서 시작하기를 눌러 주세요. (unknown/404)';
+        return '사진을 저장할 권한이 없습니다. Firestore 보안 규칙을 확인해 주세요. (permission-denied)';
+      case 'unavailable':
+        return '서버에 연결하지 못해 사진을 저장하지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.';
+      case 'resource-exhausted':
+        return 'Firestore 무료 사용량을 초과했습니다. 잠시 후 다시 시도해 주세요. (resource-exhausted)';
+      case 'deadline-exceeded':
+        return '사진 저장이 시간 안에 끝나지 않았습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.';
+      case 'invalid-argument':
+      case 'out-of-range':
+        if (lower.contains('maximum') ||
+            lower.contains('size') ||
+            lower.contains('document')) {
+          return '사진이 Firestore 문서 크기 한도(1MB)를 넘었습니다. 사진을 조금 작게 줄여 다시 시도해 주세요.';
         }
-        return '사진 업로드 중 알 수 없는 오류가 생겼습니다. Firebase 콘솔에서 Storage 사용 설정과 보안 규칙을 확인해 주세요. (unknown) $detail';
+        return '사진 저장 요청이 올바르지 않습니다. 사진을 다시 골라 주세요. (${error.code})';
       default:
-        return '사진 업로드 중 문제가 생겼습니다. (${error.code})';
+        return '사진을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요. (${error.code})';
     }
   }
-  return '사진 업로드 중 문제가 생겼습니다. ($error)';
+  return '사진을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 }
 
 /// Firestore 오류 → 한국어 안내

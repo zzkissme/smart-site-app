@@ -2,8 +2,8 @@
 //
 // · 사진 선택기(PhotoPickerService.override)에 가짜 이미지를 넣어
 //   실제 파일 선택 창 없이 첨부 UI 를 그대로 검사합니다.
-// · 데모 모드에서는 Firebase 에 쓰지 않고 메모리 바이트로 미리보기합니다.
-//   (클라우드 업로드 경로는 Firebase Storage 가 필요해 여기서는 확인하지 않습니다)
+// · 고른 사진은 첨부 직후 JPEG 로 압축되고(photo_codec_test.dart 에서 따로 검증),
+//   데모 모드에서는 Firebase 에 쓰지 않고 메모리 바이트로 미리보기합니다.
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -14,6 +14,7 @@ import 'package:image_picker/image_picker.dart';
 
 import 'package:smart_site_app/cloud_backend.dart';
 import 'package:smart_site_app/main.dart';
+import 'package:smart_site_app/photo_codec.dart';
 
 /// 1x1 투명 PNG — 실제로 디코딩되는 가장 작은 이미지
 final Uint8List kTinyPng = base64Decode(
@@ -64,9 +65,15 @@ void main() {
     await _tapAddPhoto(tester);
     expect(find.text('2장 첨부됨'), findsOneWidget);
     expect(find.byType(PhotoThumb), findsNWidgets(2));
-    // 실제 사진(메모리 바이트)으로 그려졌는지
+    // 실제 사진(JPEG 로 압축된 메모리 바이트)으로 그려졌는지
     expect(find.byType(Image), findsNWidgets(2));
     expect(tester.takeException(), isNull);
+
+    // 첨부된 사진은 JPEG 로 다시 인코딩되어 있습니다.
+    final PhotoThumb firstThumb =
+        tester.widget<PhotoThumb>(find.byType(PhotoThumb).first);
+    expect(looksLikeJpeg(firstThumb.photo.bytes!), isTrue);
+    expect(firstThumb.photo.bytes!.length, lessThanOrEqualTo(kPhotoMaxBytes));
 
     // ── 개별 삭제 (X) ────────────────────────────────────────────────────
     final Finder firstDelete = find.descendant(
@@ -182,20 +189,37 @@ void main() {
     expect(urlOnly.single.caption, '현장 사진 1');
   });
 
-  test('Storage 오류는 한국어 안내로 바뀐다', () {
-    final String denied = friendlyStorageError(
-      FirebaseException(plugin: 'firebase_storage', code: 'unauthorized'),
+  test('사진 저장 오류는 한국어 안내로 바뀐다', () {
+    final String denied = friendlyPhotoError(
+      FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
     );
     expect(denied, contains('권한'));
 
-    final String missing = friendlyStorageError(
-      FirebaseException(plugin: 'firebase_storage', code: 'unknown', message: '404'),
+    final String tooBig = friendlyPhotoError(
+      FirebaseException(
+        plugin: 'cloud_firestore',
+        code: 'invalid-argument',
+        message: 'Document exceeds the maximum allowed size',
+      ),
     );
-    expect(missing, contains('Storage'));
+    expect(tooBig, contains('1MB'));
 
-    final String quota = friendlyStorageError(
-      FirebaseException(plugin: 'firebase_storage', code: 'quota-exceeded'),
+    final String offline = friendlyPhotoError(
+      FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
     );
-    expect(quota, contains('한도'));
+    expect(offline, contains('네트워크'));
+
+    final String quota = friendlyPhotoError(
+      FirebaseException(plugin: 'cloud_firestore', code: 'resource-exhausted'),
+    );
+    expect(quota, contains('무료 사용량'));
+
+    // 이미 한국어인 CloudException 문구는 그대로 보여 줍니다.
+    expect(
+      friendlyPhotoError(
+        const CloudException('photo-too-large', '사진 한 장이 너무 큽니다.'),
+      ),
+      '사진 한 장이 너무 큽니다.',
+    );
   });
 }

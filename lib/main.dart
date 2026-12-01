@@ -37,10 +37,13 @@
 //      이때는 AppState 가 인메모리로 동작합니다(데모 시드 + 로컬 가입).
 //    - 데모 체험(김민수 · 김대표)은 지금도 인메모리 시드 데이터만 쓰므로
 //      Firebase 에 더미 데이터를 쓰지 않습니다.
-//    - 현장 사진은 image_picker(갤러리 · 웹 파일 선택)로 첨부하고,
-//      클라우드 계정에서는 일지 저장 시 Firebase Storage 에 올린 뒤
-//      daily_logs 문서의 photoUrls(사진 다운로드 주소)에 저장합니다.
-//      · 경로: companies/{companyId}/daily_logs/{logId}/{index}_{timestamp}.jpg
+//    - 현장 사진은 image_picker(갤러리 · 웹 파일 선택)로 고른 뒤 image 패키지로
+//      JPEG 재인코딩 · 약 250KB 이하로 압축해(lib/photo_codec.dart) Firestore 에
+//      저장합니다. 무료 Firebase(Spark) 에서도 Storage 없이 동작하며,
+//        companies/{companyId}/daily_logs/{logId}          메타데이터
+//                                /photos/{photoId}         사진 1장 = 문서 1개
+//                                   { base64, label, order, createdAt }
+//      구조로 저장합니다. (일지 문서는 1MB 제한에 걸리지 않게 가볍게 유지)
 //      · 데모 체험은 Firebase 에 쓰지 않고 메모리의 바이트로만 미리보기합니다.
 //    - 직원 출근에는 현장 선택이 없습니다. 현장별 인력은 프로젝트의 '배정 인원'
 //      (Project.assignedEmployeeNames)으로 관리하고, 현장 일지의 투입 인원 기본값이 됩니다.
@@ -69,6 +72,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'cloud_backend.dart';
+import 'photo_codec.dart';
 
 Future<void> main() async {
   // Firebase 를 쓰려면 Flutter 바인딩이 먼저 준비되어 있어야 합니다.
@@ -322,8 +326,8 @@ class AttendanceRecord {
 
 /// 현장 사진 한 장.
 ///
-/// - [bytes] : 사진을 고른 직후의 원본 바이트 (업로드 전 미리보기 · 데모 모드)
-/// - [url]   : Firebase Storage 에 올린 뒤 받은 다운로드 주소
+/// - [bytes] : 실제 사진 바이트 (고른 직후 압축한 JPEG · Firestore 에서 읽어 온 사진)
+/// - [url]   : 예전 문서의 Firebase Storage 다운로드 주소 (호환용)
 /// 둘 다 없으면 예전처럼 팔레트 인덱스로 그리는 샘플 사진입니다.
 class SitePhoto {
   const SitePhoto({
@@ -334,16 +338,39 @@ class SitePhoto {
     this.url,
   });
 
+  /// Firestore `photos` 서브컬렉션 문서 → 화면용 사진
+  /// (base64 를 디코딩해 [bytes] 로 담습니다)
+  factory SitePhoto.fromCloudPhoto(CloudLogPhoto photo, {int? paletteIndex}) {
+    return SitePhoto(
+      id: photo.id,
+      caption: photo.label,
+      paletteIndex: paletteIndex ?? photo.order,
+      bytes: photo.bytes.isEmpty ? null : photo.bytes,
+    );
+  }
+
   final String id;
+
+  /// 사진 설명 = Firestore `photos` 문서의 label
   final String caption;
   final int paletteIndex;
   final Uint8List? bytes;
   final String? url;
 
-  /// 실제 사진(로컬 바이트 또는 업로드된 주소)이 있는지
+  /// 실제 사진(압축된 바이트 또는 예전 Storage 주소)이 있는지
   bool get hasImage => bytes != null || (url != null && url!.isNotEmpty);
 
-  /// 업로드가 끝난 사진에 다운로드 주소를 붙인 복사본
+  /// 일지 문서(`daily_logs/{logId}.photos[]`)에 남길 메타데이터 한 줄
+  /// — 사진 데이터(base64)는 여기에 넣지 않습니다. (1MB 문서 제한 회피)
+  Map<String, dynamic> toMetadataMap() => <String, dynamic>{
+        'id': id,
+        'caption': caption,
+        'paletteIndex': paletteIndex,
+        if (hasImage) 'hasPhoto': true,
+        if (url != null && url!.isNotEmpty) 'url': url,
+      };
+
+  /// 업로드가 끝난 사진에 다운로드 주소를 붙인 복사본 (예전 Storage 문서 호환)
   SitePhoto withUrl(String downloadUrl) => SitePhoto(
         id: id,
         caption: caption,
@@ -354,7 +381,10 @@ class SitePhoto {
 }
 
 /// 사진 선택기 — 웹에서는 파일 선택 창, 모바일에서는 갤러리가 열립니다.
-/// (image_picker · 긴 변 1600px, 품질 85 로 줄여서 받습니다)
+///
+/// image_picker 에도 긴 변 1024px · 품질 70 으로 줄여 달라고 요청하지만,
+/// 웹 브라우저(image_picker_for_web)는 이 옵션을 무시하므로 고른 뒤
+/// [compressPhotoToJpeg] 로 한 번 더 JPEG 압축을 보장합니다.
 ///
 /// 위젯 테스트에서는 [override] 에 가짜 파일을 돌려주는 함수를 넣어
 /// 실제 파일 선택 창 없이 같은 화면 흐름을 검사할 수 있습니다.
@@ -368,16 +398,23 @@ class PhotoPickerService {
     final Future<List<XFile>> Function()? overrideFn = override;
     if (overrideFn != null) return overrideFn();
     final ImagePicker picker = ImagePicker();
-    return picker.pickMultiImage(maxWidth: 1600, imageQuality: 85);
+    return picker.pickMultiImage(
+      maxWidth: kPhotoMaxEdge.toDouble(),
+      maxHeight: kPhotoMaxEdge.toDouble(),
+      imageQuality: 70,
+    );
   }
 }
 
-/// Firestore `daily_logs` 문서의 `photos` 배열과 `photoUrls` 를 합쳐
-/// 화면용 [SitePhoto] 목록으로 만듭니다. (예전 문서 · 새 문서 모두 호환)
+/// Firestore `daily_logs` 문서의 `photos` 배열(메타데이터)과 `photoLabels` ·
+/// `photoUrls` 를 합쳐 화면용 [SitePhoto] 목록으로 만듭니다.
+/// (예전 Storage 문서 · 새 Firestore 사진 문서 모두 호환 — 실제 사진 바이트는
+/// 일지 아래 `photos` 서브컬렉션에서 읽어 [mergeStoredPhotos] 로 합칩니다)
 List<SitePhoto> sitePhotosFromCloud(
   List<dynamic> rawPhotos,
-  List<String> photoUrls,
-) {
+  List<String> photoUrls, {
+  List<String> labels = const <String>[],
+}) {
   final List<SitePhoto> photos = <SitePhoto>[];
   for (int i = 0; i < rawPhotos.length; i++) {
     final dynamic item = rawPhotos[i];
@@ -385,30 +422,96 @@ List<SitePhoto> sitePhotosFromCloud(
     final String ownUrl = (item['url'] as String?) ?? '';
     final String url =
         ownUrl.isNotEmpty ? ownUrl : (i < photoUrls.length ? photoUrls[i] : '');
+    final String caption = (item['caption'] as String?) ??
+        (i < labels.length ? labels[i] : '');
     photos.add(
       SitePhoto(
         id: (item['id'] as String?) ?? 'photo-$i',
-        caption: (item['caption'] as String?) ?? '',
+        caption: caption,
         paletteIndex: (item['paletteIndex'] as num?)?.toInt() ?? i,
         url: url.isEmpty ? null : url,
       ),
     );
   }
-  // photos 배열이 비어 있고 photoUrls 만 있는 문서도 보이게 합니다.
+  // photos 배열이 비어 있고 photoLabels / photoUrls 만 있는 문서도 보이게 합니다.
   if (photos.isEmpty) {
-    for (int i = 0; i < photoUrls.length; i++) {
+    final int count =
+        labels.length > photoUrls.length ? labels.length : photoUrls.length;
+    for (int i = 0; i < count; i++) {
       photos.add(
         SitePhoto(
           id: 'photo-url-$i',
-          caption: '현장 사진 ${i + 1}',
+          caption: i < labels.length ? labels[i] : '현장 사진 ${i + 1}',
           paletteIndex: i,
-          url: photoUrls[i],
+          url: i < photoUrls.length ? photoUrls[i] : null,
         ),
       );
     }
   }
   return photos;
 }
+
+/// 일지 문서의 메타데이터 사진 목록과 `photos` 서브컬렉션에서 읽은 실제 사진을
+/// id 기준으로 합칩니다. (실제 사진 바이트가 있는 쪽을 우선)
+List<SitePhoto> mergeStoredPhotos(
+  List<SitePhoto> metadata,
+  List<SitePhoto> stored,
+) {
+  if (stored.isEmpty) return metadata;
+  final Map<String, SitePhoto> storedById = <String, SitePhoto>{
+    for (final SitePhoto photo in stored) photo.id: photo,
+  };
+  final Set<String> used = <String>{};
+  final List<SitePhoto> merged = <SitePhoto>[];
+  for (final SitePhoto item in metadata) {
+    final SitePhoto? found = storedById[item.id];
+    if (found == null) {
+      merged.add(item);
+      continue;
+    }
+    used.add(found.id);
+    merged.add(
+      SitePhoto(
+        id: item.id,
+        caption: item.caption.isNotEmpty ? item.caption : found.caption,
+        paletteIndex: item.paletteIndex,
+        bytes: found.bytes ?? item.bytes,
+        url: item.url,
+      ),
+    );
+  }
+  for (final SitePhoto photo in stored) {
+    if (used.contains(photo.id)) continue;
+    merged.add(photo);
+  }
+  return merged;
+}
+
+/// Firestore `daily_logs/{logId}` 문서에 쓰는 필드 — 사진은 메타데이터만 담습니다.
+/// (사진 데이터는 `daily_logs/{logId}/photos/{photoId}` 문서 각각에 들어갑니다)
+Map<String, dynamic> siteLogDocumentData(SiteLog log) => <String, dynamic>{
+      'projectId': log.projectId,
+      'date': log.date,
+      'author': log.author,
+      'workerCount': log.workerCount,
+      'workerNames': log.workerNames,
+      'materials': <Map<String, dynamic>>[
+        for (final MaterialUsage m in log.materials)
+          <String, dynamic>{
+            'name': m.name,
+            'quantity': m.quantity,
+            'unit': m.unit,
+          },
+      ],
+      // 사진 메타데이터 — 사진 본문(base64)은 여기 들어가지 않습니다.
+      'photoCount': log.photos.length,
+      'photoLabels': <String>[for (final SitePhoto p in log.photos) p.caption],
+      'photos': <Map<String, dynamic>>[
+        for (final SitePhoto p in log.photos) p.toMetadataMap(),
+      ],
+      'memo': log.memo,
+      'createdAt': log.createdAt,
+    };
 
 /// 자재 사용내역 한 줄
 class MaterialUsage {
@@ -463,6 +566,20 @@ class SiteLog {
 
   /// 실제 저장 시각 (정렬용)
   final DateTime createdAt;
+
+  /// 사진 목록만 바꾼 복사본 (Firestore 사진 서브 컬렉션을 읽어 왔을 때)
+  SiteLog withPhotos(List<SitePhoto> photos) => SiteLog(
+        id: id,
+        projectId: projectId,
+        date: date,
+        author: author,
+        workerCount: workerCount,
+        workerNames: workerNames,
+        materials: materials,
+        photos: List<SitePhoto>.unmodifiable(photos),
+        memo: memo,
+        createdAt: createdAt,
+      );
 }
 
 /// 일자별 투입 인원 한 줄 — 프로젝트 상세 시트에서 날짜별 인원을 보여 줍니다.
@@ -628,6 +745,14 @@ class AppState extends ChangeNotifier {
 
   /// Firestore 실시간 구독이 돌고 있는 업체 id (중복 구독 방지)
   String? _liveCompanyId;
+
+  /// 일지 id → `daily_logs/{logId}/photos` 서브컬렉션에서 읽어 온 사진 목록
+  /// (새로고침해도 썸네일이 그대로 보이도록 한 번 읽은 사진을 캐싱합니다)
+  final Map<String, List<SitePhoto>> _logPhotoCache =
+      <String, List<SitePhoto>>{};
+
+  /// 지금 사진을 읽는 중인 일지 id (같은 일지에 중복 요청 방지)
+  final Set<String> _logPhotosLoading = <String>{};
 
   /// Firestore 쓰기 · 읽기에서 생긴 마지막 오류 문구 (있으면 화면에 안내)
   String? cloudMessage;
@@ -1055,6 +1180,8 @@ class AppState extends ChangeNotifier {
     }
     _cloudSubscriptions.clear();
     _liveCompanyId = null;
+    _logPhotoCache.clear();
+    _logPhotosLoading.clear();
   }
 
   /// 업체 자료(직원 · 현장 · 출근 · 일지)를 Firestore 실시간 구독으로 연결합니다.
@@ -1151,6 +1278,7 @@ class AppState extends ChangeNotifier {
 
   void _applyCloudLogs(List<Map<String, dynamic>> rows) {
     final List<SiteLog> list = <SiteLog>[];
+    final List<String> needPhotos = <String>[];
     for (final Map<String, dynamic> row in rows) {
       final String id = (row['id'] as String?) ?? '';
       if (id.isEmpty) continue;
@@ -1167,6 +1295,26 @@ class AppState extends ChangeNotifier {
         for (final dynamic url in (row['photoUrls'] as List<dynamic>?) ?? const <dynamic>[])
           if (url is String && url.isNotEmpty) url,
       ];
+      // 예전 문서는 photos 배열, 새 문서는 photoLabels + photoCount 로 사진 수를 압니다.
+      final List<dynamic> rawLabels =
+          (row['photoLabels'] as List<dynamic>?) ?? const <dynamic>[];
+      final int photoCount = (row['photoCount'] as num?)?.toInt() ??
+          (rawLabels.isNotEmpty ? rawLabels.length : rawPhotos.length);
+
+      List<SitePhoto> photos = sitePhotosFromCloud(
+        rawPhotos,
+        photoUrls,
+        labels: <String>[
+          for (final dynamic label in rawLabels)
+            if (label is String) label,
+        ],
+      );
+      final List<SitePhoto>? cachedPhotos = _logPhotoCache[id];
+      if (cachedPhotos != null) {
+        photos = mergeStoredPhotos(photos, cachedPhotos);
+      } else if (photoCount > 0) {
+        needPhotos.add(id);
+      }
 
       list.add(
         SiteLog(
@@ -1188,7 +1336,7 @@ class AppState extends ChangeNotifier {
                   unit: (item['unit'] as String?) ?? '',
                 ),
           ],
-          photos: sitePhotosFromCloud(rawPhotos, photoUrls),
+          photos: photos,
           memo: (row['memo'] as String?) ?? '',
           createdAt: cloudDateTime(row['createdAt']) ?? date,
         ),
@@ -1198,6 +1346,53 @@ class AppState extends ChangeNotifier {
       ..clear()
       ..addAll(list);
     notifyListeners();
+
+    final String? companyId = _currentAccount?.companyId;
+    if (companyId != null && companyId.isNotEmpty && needPhotos.isNotEmpty) {
+      unawaited(_loadLogPhotos(companyId, needPhotos));
+    }
+  }
+
+  /// 일지들의 사진 서브컬렉션(`daily_logs/{logId}/photos`)을 읽어 캐싱하고
+  /// 화면에 다시 그립니다. (한 번 읽은 일지는 다시 요청하지 않습니다)
+  Future<void> _loadLogPhotos(String companyId, List<String> logIds) async {
+    final CloudBackend? cloud = _cloud;
+    if (cloud == null) return;
+    for (final String logId in logIds) {
+      if (_logPhotoCache.containsKey(logId)) continue;
+      if (!_logPhotosLoading.add(logId)) continue;
+      try {
+        final List<CloudLogPhoto> stored = await cloud.loadLogPhotos(
+          companyId: companyId,
+          logId: logId,
+        );
+        if (_currentAccount?.companyId != companyId) return;
+        _logPhotoCache[logId] = <SitePhoto>[
+          for (final CloudLogPhoto photo in stored)
+            SitePhoto.fromCloudPhoto(photo),
+        ];
+        _applyCachedLogPhotos();
+      } catch (error) {
+        cloudMessage = _cloudMessageOf(error);
+        debugPrint('일지 사진 읽기 실패: $error');
+        notifyListeners();
+      } finally {
+        _logPhotosLoading.remove(logId);
+      }
+    }
+  }
+
+  /// 캐싱된 사진을 지금 화면의 일지에 합칩니다.
+  void _applyCachedLogPhotos() {
+    bool changed = false;
+    for (int i = 0; i < _workspace.logs.length; i++) {
+      final SiteLog log = _workspace.logs[i];
+      final List<SitePhoto>? stored = _logPhotoCache[log.id];
+      if (stored == null) continue;
+      _workspace.logs[i] = log.withPhotos(mergeStoredPhotos(log.photos, stored));
+      changed = true;
+    }
+    if (changed) notifyListeners();
   }
 
   // ── Firestore 쓰기 (실시간 구독이 화면을 다시 맞춰 줍니다) ───────────────
@@ -1254,37 +1449,7 @@ class AppState extends ChangeNotifier {
         .saveDailyLog(
       companyId: companyId,
       logId: log.id,
-      data: <String, dynamic>{
-        'projectId': log.projectId,
-        'date': log.date,
-        'author': log.author,
-        'workerCount': log.workerCount,
-        'workerNames': log.workerNames,
-        'materials': <Map<String, dynamic>>[
-          for (final MaterialUsage m in log.materials)
-            <String, dynamic>{
-              'name': m.name,
-              'quantity': m.quantity,
-              'unit': m.unit,
-            },
-        ],
-        'photos': <Map<String, dynamic>>[
-          for (final SitePhoto p in log.photos)
-            <String, dynamic>{
-              'id': p.id,
-              'caption': p.caption,
-              'paletteIndex': p.paletteIndex,
-              if (p.url != null && p.url!.isNotEmpty) 'url': p.url,
-            },
-        ],
-        // 사진 다운로드 주소만 따로 모은 필드 (다른 화면에서 쓰기 쉽게)
-        'photoUrls': <String>[
-          for (final SitePhoto p in log.photos)
-            if (p.url != null && p.url!.isNotEmpty) p.url!,
-        ],
-        'memo': log.memo,
-        'createdAt': log.createdAt,
-      },
+      data: siteLogDocumentData(log),
     )
         .catchError(_noteCloudError);
   }
@@ -1566,13 +1731,15 @@ class AppState extends ChangeNotifier {
     return log;
   }
 
-  /// 현장 일지 저장 — 첨부한 사진을 Firebase Storage 에 먼저 올린 뒤 저장합니다.
+  /// 현장 일지 저장 — 첨부한 사진을 Firestore 사진 문서로 먼저 저장한 뒤 일지 저장.
   ///
-  /// · 클라우드 로그인 계정: 사진 바이트를 `companies/{companyId}/daily_logs/{logId}/…`
-  ///   에 올리고 받은 다운로드 주소를 일지의 photoUrls 로 저장합니다.
+  /// · 클라우드 로그인 계정: 압축된 사진(JPEG · 약 250KB 이하)을
+  ///   `companies/{companyId}/daily_logs/{logId}/photos/{photoId}` 에 사진 1장당
+  ///   문서 1개로 저장하고, 일지 문서에는 photoCount · photoLabels 같은
+  ///   메타데이터만 씁니다.
   /// · 데모 체험(로그인 안 된 메모리 모드): Firebase 에 쓰지 않고 바이트만 들고 있습니다.
   ///
-  /// 사진 업로드가 실패하면 [CloudException] 을 그대로 던져 화면이 한국어 안내를 보여 줍니다.
+  /// 사진 저장이 실패하면 [CloudException] 을 그대로 던져 화면이 한국어 안내를 보여 줍니다.
   /// (이때는 일지를 저장하지 않습니다)
   Future<SiteLog> addSiteLogWithPhotoUpload({
     required String projectId,
@@ -1586,34 +1753,7 @@ class AppState extends ChangeNotifier {
     void Function(double fraction)? onUploadProgress,
   }) async {
     final String logId = _newId('log');
-    List<SitePhoto> resolvedPhotos = List<SitePhoto>.from(photos);
-
-    final List<int> uploadIndexes = <int>[
-      for (int i = 0; i < photos.length; i++)
-        if (photos[i].bytes != null && (photos[i].url == null || photos[i].url!.isEmpty)) i,
-    ];
-
-    if (isCloudSession && uploadIndexes.isNotEmpty) {
-      final String companyId = _currentAccount!.companyId;
-      final List<String> urls = await _cloud!.uploadLogPhotos(
-        companyId: companyId,
-        logId: logId,
-        photos: <Uint8List>[
-          for (final int i in uploadIndexes) photos[i].bytes!,
-        ],
-        onProgress: (int uploadedCount, double currentFileFraction) {
-          if (onUploadProgress == null) return;
-          final double total = uploadIndexes.length.toDouble();
-          final double fraction =
-              (uploadedCount + currentFileFraction) / total;
-          onUploadProgress(fraction.clamp(0, 1).toDouble());
-        },
-      );
-      for (int k = 0; k < uploadIndexes.length; k++) {
-        resolvedPhotos[uploadIndexes[k]] =
-            resolvedPhotos[uploadIndexes[k]].withUrl(urls[k]);
-      }
-    }
+    final List<SitePhoto> resolvedPhotos = List<SitePhoto>.from(photos);
 
     final SiteLog log = SiteLog(
       id: logId,
@@ -1627,8 +1767,54 @@ class AppState extends ChangeNotifier {
       memo: memo,
       createdAt: DateTime.now(),
     );
+
+    if (isCloudSession) {
+      final String companyId = _currentAccount!.companyId;
+      final List<CloudPhotoUpload> uploads = <CloudPhotoUpload>[
+        for (int i = 0; i < resolvedPhotos.length; i++)
+          if (resolvedPhotos[i].bytes != null)
+            CloudPhotoUpload(
+              id: resolvedPhotos[i].id,
+              label: resolvedPhotos[i].caption,
+              order: i,
+              bytes: resolvedPhotos[i].bytes!,
+            ),
+      ];
+      if (uploads.isNotEmpty) {
+        await _cloud!.saveDailyLogWithPhotos(
+          companyId: companyId,
+          logId: logId,
+          data: siteLogDocumentData(log),
+          photos: uploads,
+          onProgress: (int uploadedCount, double currentFileFraction) {
+            if (onUploadProgress == null) return;
+            final double total = uploads.length.toDouble();
+            final double fraction =
+                (uploadedCount + currentFileFraction) / total;
+            onUploadProgress(fraction.clamp(0, 1).toDouble());
+          },
+        );
+      } else {
+        // 사진이 없거나 예전 Storage 주소만 있는 일지는 메타데이터만 저장합니다.
+        try {
+          await _cloud!.saveDailyLog(
+            companyId: companyId,
+            logId: logId,
+            data: siteLogDocumentData(log),
+          );
+        } catch (error) {
+          throw CloudException(
+            'daily-log-save-failed',
+            friendlyFirestoreError(error),
+          );
+        }
+      }
+      // 방금 저장한 사진은 메모리에 이미 있으니 캐시에도 넣어 두어
+      // 피드로 돌아갔을 때 바로 뜨게 합니다.
+      _logPhotoCache[logId] = List<SitePhoto>.from(resolvedPhotos);
+    }
+
     logs.add(log);
-    _pushSiteLog(log);
     notifyListeners();
     return log;
   }
@@ -2203,8 +2389,9 @@ class StatusPill extends StatelessWidget {
   }
 }
 
-/// 현장 사진 썸네일 — 실제 사진([SitePhoto.bytes] 또는 [SitePhoto.url])이 있으면
-/// 그 사진을 그리고, 없으면 예전처럼 팔레트 샘플 카드를 그립니다.
+/// 현장 사진 썸네일 — 실제 사진([SitePhoto.bytes] 또는 예전 문서의 [SitePhoto.url])이
+/// 있으면 그 사진을 그리고, 없으면 예전처럼 팔레트 샘플 카드를 그립니다. [SitePhoto.bytes] 는
+/// Firestore 사진 문서(base64)를 디코딩한 값입니다.
 class PhotoThumb extends StatelessWidget {
   const PhotoThumb({
     super.key,
@@ -2284,7 +2471,7 @@ class PhotoThumb extends StatelessWidget {
     return GestureDetector(onTap: onTap, child: thumb);
   }
 
-  /// 사진 본문 — 로컬 바이트 → Storage 주소 → 샘플 카드 순으로 고릅니다.
+  /// 사진 본문 — 압축된 바이트 → 예전 Storage 주소 → 샘플 카드 순으로 고릅니다.
   Widget _content(BuildContext context) {
     final Uint8List? bytes = photo.bytes;
     if (bytes != null) {
@@ -5540,25 +5727,45 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
       final List<XFile> files = await PhotoPickerService.pickImages();
       if (files.isEmpty || !mounted) return;
 
+      // 고른 사진은 여기서 바로 JPEG 로 다시 인코딩해 약 250KB 이하로 줄입니다.
+      // (Firestore 문서 1개 = 1MB 제한을 사진 한 장씩 나눠 저장하므로 여유 확보)
       final List<SitePhoto> added = <SitePhoto>[];
+      int skipped = 0;
       for (final XFile file in files) {
-        final Uint8List bytes = await file.readAsBytes();
-        if (bytes.isEmpty) continue;
-        added.add(
-          SitePhoto(
-            id: widget.state.nextPhotoId(),
-            caption: _photoCaption(file.name, _photos.length + added.length + 1),
-            paletteIndex: _photoSeed++,
-            bytes: bytes,
-          ),
-        );
+        try {
+          final Uint8List raw = await file.readAsBytes();
+          if (raw.isEmpty) {
+            skipped++;
+            continue;
+          }
+          final Uint8List jpeg = compressPhotoToJpeg(raw);
+          if (jpeg.isEmpty) {
+            skipped++;
+            continue;
+          }
+          added.add(
+            SitePhoto(
+              id: widget.state.nextPhotoId(),
+              caption: _photoCaption(file.name, _photos.length + added.length + 1),
+              paletteIndex: _photoSeed++,
+              bytes: jpeg,
+            ),
+          );
+        } on PhotoCompressionException {
+          skipped++;
+        } catch (_) {
+          skipped++;
+        }
       }
       if (!mounted) return;
       if (added.isEmpty) {
-        _showSnack('읽을 수 있는 사진이 없습니다. 다른 사진을 골라 주세요.');
+        _showSnack('사진을 불러오지 못했습니다. JPG · PNG 사진으로 다시 시도해 주세요.');
         return;
       }
       setState(() => _photos.addAll(added));
+      if (skipped > 0) {
+        _showSnack('${files.length}장 중 $skipped장은 사진 형식이 맞지 않아 제외했습니다.');
+      }
       // 첨부 결과는 썸네일과 "N장 첨부됨" 문구로 바로 보이므로
       // 하단 안내(저장 버튼을 가리는 스낵바)는 띄우지 않습니다.
       return;
@@ -5584,7 +5791,7 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
     showSitePhotoViewer(context, photo);
   }
 
-  // ── 일지 저장 (사진이 있으면 Storage 업로드 후 저장) ───────────────────────
+  // ── 일지 저장 (사진이 있으면 Firestore 사진 문서로 저장) ───────────────────
   Future<void> _saveLog(AppState state) async {
     if (_saving) return;
     final Project? project = state.projectById(widget.projectId);
@@ -5633,7 +5840,7 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
 
       _showSnack('일지가 저장되었습니다. 관리자 모드 대시보드에 바로 반영됐어요.');
     } on CloudException catch (error) {
-      // Storage 미사용 설정 · 권한 오류 등 — 한국어 안내 문구 그대로 보여 줍니다.
+      // 권한 · 문서 크기 · 네트워크 오류 등 — 한국어 안내 문구 그대로 보여 줍니다.
       if (!mounted) return;
       _showSnack(error.message);
     } catch (error) {
@@ -6121,7 +6328,7 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.add_a_photo_outlined, size: 19),
-                  label: Text(_pickingPhotos ? '사진 불러오는 중…' : '사진 추가'),
+                  label: Text(_pickingPhotos ? '사진 준비 중…' : '사진 추가'),
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
                     shape: RoundedRectangleBorder(
@@ -6133,7 +6340,8 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                '웹에서는 파일 선택 창, 휴대폰에서는 갤러리가 열립니다. 여러 장을 한 번에 고를 수 있고, 사진은 일지를 저장할 때 업로드됩니다.',
+                '웹에서는 파일 선택 창, 휴대폰에서는 갤러리가 열립니다. 여러 장을 한 번에 고를 수 있고, '
+                '고른 사진은 자동으로 JPEG·약 250KB 이하로 압축해 저장합니다.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                   fontSize: 11.5,
