@@ -515,7 +515,7 @@ class CompanyWorkspace {
 }
 
 // -----------------------------------------------------------------------------
-// [3] 인메모리 상태 + 상태 공급
+// [3] 상태 (AppState — 인메모리 + Firestore) + 상태 공급
 // -----------------------------------------------------------------------------
 
 /// 앱의 모든 데이터와 동작을 한 곳에 모은 상태 객체.
@@ -6345,7 +6345,9 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
         const SizedBox(height: 16),
         Center(
           child: Text(
-            '현재는 앱 메모리 안의 데이터입니다. Firebase 연동 후에는 서버에서 실시간으로 내려옵니다.',
+            state.isCloudSession
+                ? 'Firebase(Firestore)에 저장된 우리 업체 데이터를 실시간으로 보여 줍니다.'
+                : '데모 체험은 앱 메모리 안의 더미 데이터로 동작합니다. (Firebase에 저장되지 않습니다)',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.outline,
