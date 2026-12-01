@@ -277,7 +277,12 @@ class Project {
   final String name;
   final String address;
   final String client;
-  final DateTime startDate;
+
+  /// 현장 시작일.
+  ///
+  /// 시작일이 없던 예전 문서는 null 로 두고, 화면에서는
+  /// [AppState.startDateOf] 가 createdAt · 첫 일지 날짜 순으로 채워 보여 줍니다.
+  final DateTime? startDate;
   final ProjectStatus status;
 
   /// 이 현장에 배정된 회사 직원 이름.
@@ -291,6 +296,7 @@ class Project {
     String? name,
     String? address,
     String? client,
+    DateTime? startDate,
     ProjectStatus? status,
     List<String>? assignedEmployeeNames,
   }) {
@@ -299,7 +305,7 @@ class Project {
       name: name ?? this.name,
       address: address ?? this.address,
       client: client ?? this.client,
-      startDate: startDate,
+      startDate: startDate ?? this.startDate,
       status: status ?? this.status,
       assignedEmployeeNames:
           assignedEmployeeNames ?? this.assignedEmployeeNames,
@@ -625,6 +631,11 @@ class DailyWorkforce {
 
   /// 그 날 일지가 있는지 (없으면 배정 인원만 있는 오늘 줄)
   final bool hasLog;
+
+  /// 그 날의 인원수 — 일지에 적힌 투입 인원과 이름이 등록된 사람 중 큰 값.
+  /// (일지에서 이름을 다 적지 않고 총 인원만 올린 경우에도 인원수가 맞습니다)
+  int get workerCount =>
+      reportedWorkerCount > names.length ? reportedWorkerCount : names.length;
 }
 
 /// 직원 정보
@@ -1374,7 +1385,8 @@ class AppState extends ChangeNotifier {
           name: (row['name'] as String?) ?? '현장',
           address: (row['address'] as String?) ?? '주소 미등록',
           client: (row['client'] as String?) ?? '발주처 미등록',
-          startDate: cloudDateTime(row['startDate']) ?? DateTime.now(),
+          startDate: cloudDateTime(row['startDate']) ??
+              cloudDateTime(row['createdAt']),
           status: (row['status'] as String?) == 'completed'
               ? ProjectStatus.completed
               : ProjectStatus.active,
@@ -1385,7 +1397,9 @@ class AppState extends ChangeNotifier {
         ),
       );
     }
-    list.sort((Project a, Project b) => a.startDate.compareTo(b.startDate));
+    // 시작일이 없는 예전 문서는 뒤로 모아 두고, 화면에서는 첫 일지 날짜로 채워 보여 줍니다.
+    list.sort((Project a, Project b) => (a.startDate ?? DateTime(2100))
+        .compareTo(b.startDate ?? DateTime(2100)));
     _workspace.projects
       ..clear()
       ..addAll(list);
@@ -1550,7 +1564,8 @@ class AppState extends ChangeNotifier {
         'name': project.name,
         'address': project.address,
         'client': project.client,
-        'startDate': project.startDate,
+        // 시작일을 모르는 예전 문서는 null 을 덮어쓰지 않도록 건너뜁니다.
+        if (project.startDate != null) 'startDate': project.startDate,
         'status': project.isActive ? 'active' : 'completed',
         'assignedEmployeeNames': project.assignedEmployeeNames,
       },
@@ -1842,6 +1857,23 @@ class AppState extends ChangeNotifier {
     return names;
   }
 
+  /// 프로젝트의 시작일 — 저장된 시작일이 없으면 이 현장의 첫 일지 날짜.
+  ///
+  /// 시작일이 없던 예전 문서는 화면에서만 첫 일지 날짜(일지도 없으면 오늘)로
+  /// 채워 보여 주고, 상세 시트에서 시작일을 고치면 그 날짜가 저장됩니다.
+  DateTime startDateOf(Project project) {
+    final DateTime? stored = project.startDate;
+    if (stored != null) return dayOf(stored);
+
+    DateTime? first;
+    for (final SiteLog l in logs) {
+      if (l.projectId != project.id) continue;
+      final DateTime day = dayOf(l.date);
+      if (first == null || day.isBefore(first)) first = day;
+    }
+    return first ?? dayOf(DateTime.now());
+  }
+
   /// 프로젝트의 일자별 투입 인원 — 현장 일지를 날짜별로 묶어 만듭니다.
   ///
   /// - 일지의 작성자와 투입 인원(workerNames)을 그 날짜의 인원으로 봅니다.
@@ -2086,19 +2118,29 @@ class AppState extends ChangeNotifier {
     required String name,
     required String address,
     required String client,
+    DateTime? startDate,
   }) {
     final Project project = Project(
       id: _newId('p'),
       name: name,
       address: address,
       client: client,
-      startDate: DateTime.now(),
+      startDate: dayOf(startDate ?? DateTime.now()),
       status: ProjectStatus.active,
     );
     projects.add(project);
     _pushProject(project);
     notifyListeners();
     return project;
+  }
+
+  /// 프로젝트 시작일 변경 — 목록 카드 배지 · 상세 시트 상단에 바로 반영됩니다.
+  void updateProjectStartDate(String projectId, DateTime startDate) {
+    final int index = projects.indexWhere((Project p) => p.id == projectId);
+    if (index == -1) return;
+    projects[index] = projects[index].copyWith(startDate: dayOf(startDate));
+    _pushProject(projects[index]);
+    notifyListeners();
   }
 
   /// 진행중 ↔ 완료 상태 전환
@@ -3316,6 +3358,7 @@ class _RootShellState extends State<RootShell> {
       name: draft.name,
       address: draft.address.isEmpty ? '주소 미등록' : draft.address,
       client: draft.client.isEmpty ? '발주처 미등록' : draft.client,
+      startDate: draft.startDate,
     );
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -8131,6 +8174,70 @@ class _DetailMetric extends StatelessWidget {
   }
 }
 
+/// 프로젝트 상세 상단의 시작일 줄 — 총 인원 지표 옆에서 시작 날짜를 보여 주고
+/// [변경]으로 바로 고칠 수 있습니다.
+class _ProjectStartBanner extends StatelessWidget {
+  const _ProjectStartBanner({required this.startDate, required this.onEdit});
+
+  final DateTime startDate;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
+      decoration: BoxDecoration(
+        color: scheme.primary.withAlpha(14),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.primary.withAlpha(38)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(Icons.flag_rounded, size: 18, color: scheme.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '시작일',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 10.5,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  '${formatDate(startDate)} (${_kWeekdays[startDate.weekday - 1]})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton.icon(
+            onPressed: onEdit,
+            icon: const Icon(Icons.edit_calendar_rounded, size: 16),
+            label: const Text('변경'),
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 // -----------------------------------------------------------------------------
 // [10] 관리자 모드 ② — 직원 출근 (직원별 월별 출근일수)
 // -----------------------------------------------------------------------------
@@ -8845,7 +8952,7 @@ class _ProjectCard extends StatelessWidget {
               const SizedBox(width: 6),
               _MiniTag(
                 icon: Icons.event_outlined,
-                label: '시작 ${formatDate(project.startDate)}',
+                label: '시작 ${formatDate(state.startDateOf(project))}',
               ),
             ],
           ),
@@ -8934,6 +9041,29 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
   /// [+ 인원 배정] 을 눌러 직원 목록을 펼친 상태인지
   bool _picking = false;
 
+  /// 시작일 변경 — 한국어 연·월·일 선택 대화상자로 고릅니다.
+  Future<void> _editStartDate(
+    BuildContext context,
+    AppState state,
+    Project project,
+  ) async {
+    final DateTime? picked = await showStartDatePicker(
+      context,
+      initialDate: state.startDateOf(project),
+    );
+    if (picked == null) return;
+    state.updateProjectStartDate(project.id, picked);
+    if (!context.mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '‘${project.name}’ 시작일을 ${formatDate(picked)}로 바꿨습니다.',
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -8983,10 +9113,7 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
             const SizedBox(height: 6),
             InfoLine(icon: Icons.business_center_outlined, text: project.client),
             const SizedBox(height: 6),
-            InfoLine(
-              icon: Icons.event_outlined,
-              text: '착공 ${formatDate(project.startDate)}',
-            ),
+            InfoLine(icon: Icons.business_center_outlined, text: project.client),
             const SizedBox(height: 16),
             Row(
               children: <Widget>[
@@ -9006,6 +9133,13 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
                   ),
                 ),
               ],
+            ),
+            const SizedBox(height: 10),
+
+            // ── 시작일 (총 인원 지표 바로 아래·같은 상단 영역) ──────────
+            _ProjectStartBanner(
+              startDate: state.startDateOf(project),
+              onEdit: () => _editStartDate(context, state, project),
             ),
             const SizedBox(height: 20),
 
@@ -9159,9 +9293,10 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
   }
 }
 
-/// 프로젝트 상세 시트 — 일자별 투입 인원 목록
+/// 프로젝트 상세 시트 — 일별 출근 인원 목록
 ///
 /// 현장 일지를 날짜별로 묶어 최근 날짜부터 보여 줍니다.
+/// 줄마다 그날 인원수를 큰 배지로 보여 주고, 이름이 등록된 사람은 아래 칩으로 보입니다.
 /// 일지가 아직 없는 오늘은 프로젝트 배정 인원으로 한 줄을 채우고,
 /// 새 일지가 저장되거나 배정 인원이 바뀌면 다시 그릴 때 바로 반영됩니다.
 class _DailyWorkforceSection extends StatelessWidget {
@@ -9180,7 +9315,7 @@ class _DailyWorkforceSection extends StatelessWidget {
           children: <Widget>[
             Expanded(
               child: Text(
-                '일자별 투입 인원',
+                '일별 출근 인원',
                 style: theme.textTheme.labelLarge
                     ?.copyWith(fontWeight: FontWeight.w700),
               ),
@@ -9197,7 +9332,7 @@ class _DailyWorkforceSection extends StatelessWidget {
         ),
         const SizedBox(height: 3),
         Text(
-          '현장 일지에 남은 날짜별 인원입니다. 일지가 새로 등록되면 여기에도 바로 반영됩니다.',
+          '날짜별로 몇 명이 나왔는지 모은 목록입니다. 현장 일지에 적힌 투입 인원과 이름이 함께 반영됩니다.',
           style: theme.textTheme.bodySmall?.copyWith(
             color: theme.colorScheme.onSurfaceVariant,
             fontSize: 11.5,
@@ -9214,7 +9349,7 @@ class _DailyWorkforceSection extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
             ),
             child: Text(
-              '아직 등록된 일지가 없습니다. 현장 일지를 저장하면 날짜별 투입 인원이 여기에 표시됩니다.',
+              '아직 등록된 일지가 없습니다. 현장 일지를 저장하면 날짜별 인원이 여기에 표시됩니다.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
                 height: 1.4,
@@ -9232,7 +9367,7 @@ class _DailyWorkforceSection extends StatelessWidget {
   }
 }
 
-/// 일자별 투입 인원 한 줄 — 날짜 · 일지/인원 요약 · 이름 목록
+/// 일별 출근 인원 한 줄 — 날짜(요일) · 인원수 배지 · 이름 칩
 class _DailyWorkforceRow extends StatelessWidget {
   const _DailyWorkforceRow({required this.item});
 
@@ -9242,12 +9377,11 @@ class _DailyWorkforceRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final bool isToday = isSameDay(item.day, dayOf(DateTime.now()));
-    final bool moreReported = item.reportedWorkerCount > item.names.length;
 
-    final String summary = !item.hasLog
-        ? '배정 인원 ${item.names.length}명 · 아직 일지 없음'
-        : '일지 ${item.logCount}건 · ${item.names.length}명 투입'
-            '${moreReported ? ' (일지상 ${item.reportedWorkerCount}명)' : ''}';
+    final String summary = item.hasLog
+        ? '일지 ${item.logCount}건'
+            '${item.names.isEmpty ? '' : ' · 이름 ${item.names.length}명 기록'}'
+        : '아직 일지 없음 · 배정 인원';
 
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
@@ -9269,24 +9403,32 @@ class _DailyWorkforceRow extends StatelessWidget {
               ),
               const SizedBox(width: 6),
               Expanded(
-                child: Text(
-                  formatKoreanDate(item.day),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.2,
-                  ),
+                child: Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        formatKoreanDate(item.day),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ),
+                    if (isToday) ...<Widget>[
+                      const SizedBox(width: 6),
+                      const StatusPill(
+                        label: '오늘',
+                        color: kReflectedColor,
+                        icon: Icons.today_rounded,
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              if (isToday) ...<Widget>[
-                const SizedBox(width: 6),
-                const StatusPill(
-                  label: '오늘',
-                  color: kReflectedColor,
-                  icon: Icons.today_rounded,
-                ),
-              ],
+              const SizedBox(width: 8),
+              _WorkerCountBadge(count: item.workerCount),
             ],
           ),
           const SizedBox(height: 3),
@@ -9297,15 +9439,47 @@ class _DailyWorkforceRow extends StatelessWidget {
               fontSize: 11,
             ),
           ),
-          const SizedBox(height: 9),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: <Widget>[
-              for (final String name in item.names) _WorkerNameChip(name: name),
-            ],
-          ),
+          if (item.names.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 9),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: <Widget>[
+                for (final String name in item.names)
+                  _WorkerNameChip(name: name),
+              ],
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+/// 하루 인원수 배지 — 줄 오른쪽에 `8명`처럼 큰 숫자로 보입니다.
+class _WorkerCountBadge extends StatelessWidget {
+  const _WorkerCountBadge({required this.count});
+
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: scheme.primary,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        '$count명',
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: scheme.onPrimary,
+          fontWeight: FontWeight.w800,
+          fontSize: 13,
+        ),
       ),
     );
   }
@@ -9463,11 +9637,15 @@ class _ProjectDraft {
     required this.name,
     required this.address,
     required this.client,
+    required this.startDate,
   });
 
   final String name;
   final String address;
   final String client;
+
+  /// 현장 시작일 (기본값 오늘)
+  final DateTime startDate;
 }
 
 class CreateProjectDialog extends StatefulWidget {
@@ -9482,6 +9660,9 @@ class _CreateProjectDialogState extends State<CreateProjectDialog> {
   final TextEditingController _addressController = TextEditingController();
   final TextEditingController _clientController = TextEditingController();
 
+  /// 현장 시작일 — 기본값은 오늘.
+  DateTime _startDate = dayOf(DateTime.now());
+
   String? _errorText;
 
   @override
@@ -9490,6 +9671,15 @@ class _CreateProjectDialogState extends State<CreateProjectDialog> {
     _addressController.dispose();
     _clientController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickStartDate() async {
+    final DateTime? picked = await showStartDatePicker(
+      context,
+      initialDate: _startDate,
+    );
+    if (picked == null) return;
+    setState(() => _startDate = picked);
   }
 
   void _submit() {
@@ -9503,6 +9693,7 @@ class _CreateProjectDialogState extends State<CreateProjectDialog> {
         name: name,
         address: _addressController.text.trim(),
         client: _clientController.text.trim(),
+        startDate: _startDate,
       ),
     );
   }
@@ -9555,6 +9746,24 @@ class _CreateProjectDialogState extends State<CreateProjectDialog> {
                 hintText: '예: 대한건설(주)',
               ),
             ),
+            const SizedBox(height: 10),
+            InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: _pickStartDate,
+              child: InputDecorator(
+                decoration: const InputDecoration(
+                  labelText: '시작일',
+                  suffixIcon: Icon(Icons.edit_calendar_rounded, size: 20),
+                ),
+                child: Text(
+                  '${formatDate(_startDate)}'
+                  ' (${_kWeekdays[_startDate.weekday - 1]})',
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
             if (_errorText != null) ...<Widget>[
               const SizedBox(height: 10),
               Text(
@@ -9581,6 +9790,222 @@ class _CreateProjectDialogState extends State<CreateProjectDialog> {
           child: const Text('생성'),
         ),
       ],
+    );
+  }
+}
+
+// -----------------------------------------------------------------------------
+// [13] 시작일 선택 — 한국어 연·월·일 대화상자
+// -----------------------------------------------------------------------------
+
+/// 시작일을 고르는 작은 대화상자.
+///
+/// 앱은 한국어로 쓰는데 showDatePicker 의 기본 화면은 영어라,
+/// 연·월·일을 한국어로 고르는 대화상자를 따로 만들어 씁니다.
+/// 취소하면 null 을 돌려줍니다.
+Future<DateTime?> showStartDatePicker(
+  BuildContext context, {
+  required DateTime initialDate,
+}) {
+  return showDialog<DateTime>(
+    context: context,
+    builder: (BuildContext dialogContext) => _StartDatePickerDialog(
+      initialDate: dayOf(initialDate),
+    ),
+  );
+}
+
+class _StartDatePickerDialog extends StatefulWidget {
+  const _StartDatePickerDialog({required this.initialDate});
+
+  final DateTime initialDate;
+
+  @override
+  State<_StartDatePickerDialog> createState() => _StartDatePickerDialogState();
+}
+
+class _StartDatePickerDialogState extends State<_StartDatePickerDialog> {
+  late int _year;
+  late int _month;
+  late int _day;
+
+  @override
+  void initState() {
+    super.initState();
+    _year = widget.initialDate.year;
+    _month = widget.initialDate.month;
+    _day = widget.initialDate.day;
+  }
+
+  int _daysIn(int year, int month) => DateTime(year, month + 1, 0).day;
+
+  DateTime get _value => DateTime(_year, _month, _day);
+
+  void _changeYear(int year) {
+    setState(() {
+      _year = year;
+      final int last = _daysIn(_year, _month);
+      if (_day > last) _day = last;
+    });
+  }
+
+  void _changeMonth(int month) {
+    setState(() {
+      _month = month;
+      final int last = _daysIn(_year, _month);
+      if (_day > last) _day = last;
+    });
+  }
+
+  /// 연도 목록 — 처음 고른 해가 범위 밖이면 그 해까지 넓힙니다.
+  List<int> get _years {
+    final int thisYear = DateTime.now().year;
+    final int first = widget.initialDate.year < thisYear - 10
+        ? widget.initialDate.year
+        : thisYear - 10;
+    final int last = widget.initialDate.year > thisYear + 3
+        ? widget.initialDate.year
+        : thisYear + 3;
+    return <int>[for (int y = first; y <= last; y++) y];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: const Text('시작일 선택'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: scheme.primary.withAlpha(14),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(
+              formatKoreanDate(_value),
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                color: scheme.primary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: <Widget>[
+              Expanded(
+                flex: 4,
+                child: _StartDateDropdown<int>(
+                  label: '연도',
+                  value: _year,
+                  items: _years,
+                  itemLabel: (int y) => '$y년',
+                  onChanged: _changeYear,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: _StartDateDropdown<int>(
+                  label: '월',
+                  value: _month,
+                  items: <int>[for (int m = 1; m <= 12; m++) m],
+                  itemLabel: (int m) => '$m월',
+                  onChanged: _changeMonth,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                flex: 3,
+                child: _StartDateDropdown<int>(
+                  label: '일',
+                  value: _day,
+                  items: <int>[
+                    for (int d = 1; d <= _daysIn(_year, _month); d++) d,
+                  ],
+                  itemLabel: (int d) => '$d일',
+                  onChanged: (int d) => setState(() => _day = d),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_value),
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+          child: const Text('저장'),
+        ),
+      ],
+    );
+  }
+}
+
+/// 시작일 대화상자의 연·월·일 드롭다운 한 칸
+class _StartDateDropdown<T> extends StatelessWidget {
+  const _StartDateDropdown({
+    required this.label,
+    required this.value,
+    required this.items,
+    required this.itemLabel,
+    required this.onChanged,
+  });
+
+  final String label;
+  final T value;
+  final List<T> items;
+  final String Function(T) itemLabel;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+
+    return InputDecorator(
+      decoration: InputDecoration(
+        labelText: label,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: value,
+          isExpanded: true,
+          isDense: true,
+          style: theme.textTheme.bodyMedium,
+          items: <DropdownMenuItem<T>>[
+            for (final T item in items)
+              DropdownMenuItem<T>(
+                value: item,
+                child: Text(
+                  itemLabel(item),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
+          onChanged: (T? picked) {
+            if (picked != null) onChanged(picked);
+          },
+        ),
+      ),
     );
   }
 }
