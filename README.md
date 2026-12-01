@@ -69,6 +69,31 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
   `FirebaseAuth.instance.currentUser` 가 있으면 `users/{uid}` 와 그 업체 자료를 다시 읽어 시작합니다.
 - 로그아웃하면 Firestore 실시간 구독을 끊고 `FirebaseAuth.instance.signOut()` 합니다.
 
+## Google 로그인 (2026-12-02)
+
+이메일 · 비밀번호 없이 **Google 계정으로 로그인 · 가입**할 수 있습니다.
+
+- **Firebase 콘솔 설정** (이미 완료됨, 프로젝트 `smart-site-app-5aae6`)
+  - Authentication → Sign-in method → **Google** 사용 설정
+  - Authentication → Settings → 승인된 도메인에 **`zzkissme.github.io`** 추가
+- **버튼**: 로그인 / 회원가입 카드 맨 위 `Google로 계속하기` (흰 배경 · 테두리 · 컬러 G 마크).
+  누르면 `GoogleAuthProvider` + `signInWithPopup` 으로 Google OAuth 창이 뜨고,
+  팝업이 차단된 브라우저에서는 `signInWithRedirect` 로 자동 전환하며, 돌아온 결과는
+  앱을 새로 열 때 `getRedirectResult()` 로 받습니다. 사용자가 창을 닫으면 조용히 버튼만 돌아옵니다.
+- **처음 로그인한 Google 계정** → 바로 들어가지 않고 **`Google 가입 마무리`** 화면으로 이동
+  - 이름: Google 프로필 이름을 미리 채우고 수정 가능
+  - 역할 선택: **사업자(관리자)** 또는 **직원**
+    - 사업자: 회사명 입력 → 가입 완료 시 `companies` 문서와 고유 업체 코드(`SITE-XXXX`)가 **한 번에(batch)** 만들어지고 `users/{uid}`(`role: owner`, `hasAdminAccess: true`) 저장
+    - 직원: 업체 코드 입력 → 입력하는 동안 업체명 **실시간 확인** + 직책 입력 → `users/{uid}`(`role: employee`)
+  - `가입 완료` 를 누르면 **곧바로 메인 화면**(사업자 = 관리자 화면 / 직원 = 직원 화면)으로 들어갑니다.
+  - `취소` 를 누르면 Firebase 로그인을 정리하고 로그인 화면으로 돌아옵니다.
+- **이미 가입한 Google 계정**(`users/{uid}` 문서 있음) → 가입 마무리 없이 **그 업체의 화면으로 바로 진입**
+- 같은 이메일로 이메일 · 비밀번호 가입이 이미 있으면 Google 로그인 대신 이메일 로그인을 안내합니다
+  (`account-exists-with-different-credential`).
+- 저장 필드에 `signInProvider: 'google'`(선택: `photoUrl`)을 함께 남겨, 나중에 로그인 수단을 구분할 수 있습니다.
+- 테스트: `test/google_auth_test.dart` — 버튼 노출, 처음 Google 계정의 가입 마무리 분기(사업자 · 직원),
+  이미 가입한 Google 계정의 바로 진입, 취소 · 팝업 차단 오류 문구를 Firebase 없이(가짜 `GoogleAuthClient`) 확인합니다.
+
 ## 화면 구성
 
 | 모드 | 탭 | 내용 |

@@ -198,7 +198,12 @@ ThemeData buildAppTheme() {
 }
 
 class SmartSiteApp extends StatefulWidget {
-  const SmartSiteApp({super.key, this.cloud, this.cloudInitError});
+  const SmartSiteApp({
+    super.key,
+    this.cloud,
+    this.cloudInitError,
+    this.googleAuth,
+  });
 
   /// Firebase 백엔드 — 웹 실행에서는 main() 이 넘겨 줍니다.
   /// 위젯 테스트에서는 null 이라 Firebase 없이(in-memory) 돌아갑니다.
@@ -206,6 +211,10 @@ class SmartSiteApp extends StatefulWidget {
 
   /// Firebase 초기화가 실패했을 때의 메시지 (로그인 화면에 안내)
   final String? cloudInitError;
+
+  /// Google 로그인 창 클라이언트 — 웹 실행에서는 [cloud] 가 그 역할을 하고,
+  /// 위젯 테스트에서는 가짜 구현을 넘겨 Google 가입 흐름을 확인합니다.
+  final GoogleAuthClient? googleAuth;
 
   @override
   State<SmartSiteApp> createState() => _SmartSiteAppState();
@@ -216,6 +225,7 @@ class _SmartSiteAppState extends State<SmartSiteApp> {
   late final AppState _state = AppState(
     cloud: widget.cloud,
     cloudInitError: widget.cloudInitError,
+    googleAuth: widget.googleAuth,
   );
 
   @override
@@ -796,9 +806,14 @@ class CompanyWorkspace {
 /// 화면에서는 `AppScope.of(context)` 로 꺼내 쓰고, 상태가 바뀌면
 /// notifyListeners() 덕분에 화면이 자동으로 다시 그려집니다.
 class AppState extends ChangeNotifier {
-  AppState({CloudBackend? cloud, String? cloudInitError})
-      : _cloud = cloud,
+  AppState({
+    CloudBackend? cloud,
+    String? cloudInitError,
+    GoogleAuthClient? googleAuth,
+  })  : _cloud = cloud,
         cloudInitError = cloudInitError,
+        // 웹 실행에서는 CloudBackend 가 Google 로그인 창 역할도 합니다.
+        _googleAuth = googleAuth ?? cloud,
         _sessionReady = cloud == null ||
             cloudInitError != null ||
             cloud.currentUid == null {
@@ -809,6 +824,17 @@ class AppState extends ChangeNotifier {
 
   /// Firebase Auth · Firestore 백엔드. null 이면 인메모리 모드(테스트 · 데모).
   final CloudBackend? _cloud;
+
+  /// Google 로그인 창 클라이언트 (웹에서는 [_cloud], 테스트에서는 가짜 구현)
+  final GoogleAuthClient? _googleAuth;
+
+  /// Google 계정으로 로그인할 수 있는 환경인지 — 로그인 화면의 Google 버튼 노출 여부
+  bool get canUseGoogleSignIn => _googleAuth != null;
+
+  /// Google 인증은 끝났지만 `users/{uid}` 문서가 없어
+  /// `Google 가입 마무리` 화면을 기다리는 계정 (없으면 null)
+  GoogleAuthUser? _pendingGoogleUser;
+  GoogleAuthUser? get pendingGoogleUser => _pendingGoogleUser;
 
   /// Firebase 초기화 실패 메시지 (로그인 화면 안내용)
   final String? cloudInitError;
@@ -940,6 +966,21 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    // 팝업이 막혀 리디렉션 방식으로 Google 로그인한 화면이면 그 결과를 먼저 받습니다.
+    // (이때 users/{uid} 가 없으면 바로 가입 마무리 화면으로 넘어갑니다)
+    try {
+      final GoogleAuthUser? redirected =
+          await _googleAuth?.takeGoogleRedirectResult();
+      if (redirected != null) {
+        cloudMessage = await _enterWithGoogleUser(redirected);
+        _sessionReady = true;
+        notifyListeners();
+        return;
+      }
+    } catch (error) {
+      cloudMessage = _cloudMessageOf(error);
+      debugPrint('Google 리디렉션 로그인 실패: $error');
+    }
     try {
       final CloudSession? session = await cloud.restoreSession();
       if (session != null) {
@@ -995,6 +1036,213 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Google 계정으로 로그인합니다.
+  ///
+  /// · 이미 가입한 Google 계정 → 바로 그 업체 화면으로 들어갑니다.
+  /// · 처음 로그인한 Google 계정 → [pendingGoogleUser] 가 채워지고,
+  ///   로그인 화면은 `Google 가입 마무리` 화면을 보여 줍니다.
+  /// · 사용자가 창을 닫으면 null (안내 없이 버튼만 돌아옵니다)
+  /// · 실패하면 화면에 보여 줄 안내 문구
+  Future<String?> signInWithGoogle() async {
+    final GoogleAuthClient? client = _googleAuth;
+    if (client == null) {
+      return '이 환경에서는 Google 로그인을 쓸 수 없습니다. 이메일로 로그인해 주세요.';
+    }
+    final GoogleAuthUser? googleUser;
+    try {
+      googleUser = await client.signInWithGoogle();
+    } on CloudException catch (error) {
+      return error.message;
+    } catch (error) {
+      return friendlyFirestoreError(error);
+    }
+    if (googleUser == null) return null; // 취소 · 리디렉션으로 이동 중
+    return _enterWithGoogleUser(googleUser);
+  }
+
+  /// Google 인증을 마친 계정으로 세션을 열거나(이미 가입), 가입 마무리를 예약합니다.
+  Future<String?> _enterWithGoogleUser(GoogleAuthUser googleUser) async {
+    final CloudBackend? cloud = _cloud;
+    if (cloud == null) {
+      // 인메모리(테스트) 모드 — 같은 이메일로 가입한 계정이 있으면 바로 들어갑니다.
+      final Account? existing = _accountByLoginId(googleUser.email);
+      if (existing != null) {
+        startSession(existing);
+        return null;
+      }
+      _pendingGoogleUser = googleUser;
+      notifyListeners();
+      return null;
+    }
+    try {
+      final CloudSession? session = await cloud.loadGoogleSession();
+      if (session == null) {
+        // users/{uid} 문서가 아직 없음 — 가입 마무리 화면으로
+        _pendingGoogleUser = googleUser;
+        notifyListeners();
+        return null;
+      }
+      _registerCloudCompany(session.company);
+      startSession(_accountFromCloud(session.account));
+      return null;
+    } on CloudException catch (error) {
+      return error.message;
+    } catch (error) {
+      return friendlyFirestoreError(error);
+    }
+  }
+
+  /// Google 가입 마무리 — 사업자(관리자).
+  /// 새 업체와 고유 업체 코드(SITE-XXXX)를 만들고 users/{uid} 를 쓴 뒤 바로 들어갑니다.
+  Future<SignupResult> completeGoogleSignUpAsOwner({
+    required String companyName,
+    required String name,
+  }) async {
+    final GoogleAuthUser? googleUser = _pendingGoogleUser;
+    if (googleUser == null) {
+      return const SignupResult.failure(
+        'Google 로그인 정보가 없습니다. Google로 계속하기를 다시 눌러 주세요.',
+      );
+    }
+    final String company = companyName.trim();
+    if (company.isEmpty) return const SignupResult.failure('회사명을 입력해 주세요.');
+    final String ownerName =
+        name.trim().isEmpty ? googleUser.suggestedName : name.trim();
+    if (ownerName.isEmpty) return const SignupResult.failure('이름을 입력해 주세요.');
+
+    final CloudBackend? cloud = _cloud;
+    if (cloud != null) {
+      try {
+        final CloudSession session = await cloud.completeGoogleSignUpOwner(
+          companyName: company,
+          name: ownerName,
+        );
+        final Company model = _registerCloudCompany(session.company);
+        final Account account = _accountFromCloud(session.account);
+        _pendingGoogleUser = null;
+        startSession(account);
+        return SignupResult.success(account, model);
+      } on CloudException catch (error) {
+        return SignupResult.failure(error.message);
+      } catch (error) {
+        return SignupResult.failure(friendlyFirestoreError(error));
+      }
+    }
+
+    // ── 인메모리 모드 (Firebase 없이) ──
+    final Company created = Company(
+      id: _nextId('co'),
+      name: company,
+      code: _generateCompanyCode(),
+      ownerName: ownerName,
+      createdAt: DateTime.now(),
+    );
+    companies.add(created);
+    _workspaces.putIfAbsent(created.id, () => CompanyWorkspace());
+    final Account account = Account(
+      id: googleUser.uid,
+      loginId: googleUser.email,
+      name: ownerName,
+      role: UserRole.owner,
+      companyId: created.id,
+      hasAdminAccess: true,
+    );
+    accounts.add(account);
+    _pendingGoogleUser = null;
+    startSession(account);
+    return SignupResult.success(account, created);
+  }
+
+  /// Google 가입 마무리 — 직원. 업체 코드로 업체를 확인하고 바로 들어갑니다.
+  Future<SignupResult> completeGoogleSignUpAsEmployee({
+    required String code,
+    required String name,
+    required String jobTitle,
+  }) async {
+    final GoogleAuthUser? googleUser = _pendingGoogleUser;
+    if (googleUser == null) {
+      return const SignupResult.failure(
+        'Google 로그인 정보가 없습니다. Google로 계속하기를 다시 눌러 주세요.',
+      );
+    }
+    final String rawCode = code.trim();
+    if (rawCode.isEmpty) return const SignupResult.failure('업체 코드를 입력해 주세요.');
+    final String employeeName =
+        name.trim().isEmpty ? googleUser.suggestedName : name.trim();
+    if (employeeName.isEmpty) return const SignupResult.failure('이름을 입력해 주세요.');
+    final String title = jobTitle.trim();
+
+    // 데모 업체(TEST-0000)는 메모리에만 있는 시드 데이터입니다.
+    final Company? localMatch = companyByCode(rawCode);
+    if (localMatch != null && localMatch.id == 'co-demo') {
+      return const SignupResult.failure(
+        '데모 업체에는 실제 계정으로 가입할 수 없습니다. 사업자에게 실제 코드를 받아 주세요.',
+      );
+    }
+
+    final CloudBackend? cloud = _cloud;
+    if (cloud != null) {
+      try {
+        final CloudSession session = await cloud.completeGoogleSignUpEmployee(
+          code: rawCode,
+          name: employeeName,
+          jobTitle: title,
+        );
+        final Company model = _registerCloudCompany(session.company);
+        final Account account = _accountFromCloud(session.account);
+        _pendingGoogleUser = null;
+        startSession(account);
+        return SignupResult.success(account, model);
+      } on CloudException catch (error) {
+        return SignupResult.failure(error.message);
+      } catch (error) {
+        return SignupResult.failure(friendlyFirestoreError(error));
+      }
+    }
+
+    // ── 인메모리 모드 (Firebase 없이) ──
+    final Company? company = companyByCode(rawCode);
+    if (company == null) {
+      return const SignupResult.failure(
+        '업체 코드를 찾을 수 없습니다. 사업자에게 코드를 확인해 주세요.',
+      );
+    }
+    final Account account = Account(
+      id: googleUser.uid,
+      loginId: googleUser.email,
+      name: employeeName,
+      role: UserRole.employee,
+      companyId: company.id,
+      jobTitle: title,
+    );
+    accounts.add(account);
+    final CompanyWorkspace workspace =
+        _workspaces[company.id] ??= CompanyWorkspace();
+    if (!workspace.employees.any((Employee e) => e.name == employeeName)) {
+      workspace.employees.add(
+        Employee(name: employeeName, role: title.isEmpty ? '직원' : title),
+      );
+    }
+    _pendingGoogleUser = null;
+    startSession(account);
+    return SignupResult.success(account, company);
+  }
+
+  /// `Google 가입 마무리` 화면에서 취소 — Firebase 로그인도 정리합니다.
+  Future<void> cancelGoogleSignUp() async {
+    if (_pendingGoogleUser == null) return;
+    _pendingGoogleUser = null;
+    notifyListeners();
+    final CloudBackend? cloud = _cloud;
+    if (cloud != null) {
+      try {
+        await cloud.signOut();
+      } catch (_) {
+        // 이미 로그아웃된 경우 등 — 화면 상태는 위에서 정리했습니다.
+      }
+    }
+  }
+
   /// 가입 직후 등, 계정을 바로 로그인 상태로 만듭니다.
   void startSession(Account account) {
     _currentAccount = account;
@@ -1013,9 +1261,10 @@ class AppState extends ChangeNotifier {
 
   /// 로그아웃 — Firestore 실시간 구독을 끊고 Firebase 로그인도 해제합니다.
   Future<void> signOut() async {
-    if (_currentAccount == null) return;
+    if (_currentAccount == null && _pendingGoogleUser == null) return;
     _cancelCloudSubscriptions();
     _currentAccount = null;
+    _pendingGoogleUser = null;
     cloudMessage = null;
     notifyListeners();
 
@@ -4157,6 +4406,130 @@ class _AuthError extends StatelessWidget {
   }
 }
 
+/// Google 스타일 로그인 버튼 — 흰 배경 · 얇은 테두리 · 컬러 G 마크
+class GoogleSignInButton extends StatelessWidget {
+  const GoogleSignInButton({
+    super.key,
+    required this.onPressed,
+    this.busy = false,
+    this.label = 'Google로 계속하기',
+  });
+
+  final VoidCallback onPressed;
+
+  /// 처리 중이면 막대 대신 진행 표시를 그립니다.
+  final bool busy;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: const BorderSide(color: Color(0xFFDADCE0)),
+      ),
+      child: InkWell(
+        onTap: busy ? null : onPressed,
+        child: SizedBox(
+          height: 50,
+          child: Center(
+            child: busy
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: Color(0xFF4285F4),
+                    ),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const GoogleGMark(size: 20),
+                      const SizedBox(width: 10),
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          color: Color(0xFF3C4043),
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                    ],
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Google 'G' 마크 — 네 색 원호 + 오른쪽 가로 막대 (이미지 자산 없이 그립니다)
+class GoogleGMark extends StatelessWidget {
+  const GoogleGMark({super.key, this.size = 20});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: size,
+      height: size,
+      child: CustomPaint(painter: const _GoogleGMarkPainter()),
+    );
+  }
+}
+
+class _GoogleGMarkPainter extends CustomPainter {
+  const _GoogleGMarkPainter();
+
+  static const Color _blue = Color(0xFF4285F4);
+  static const Color _red = Color(0xFFEA4335);
+  static const Color _yellow = Color(0xFFFBBC05);
+  static const Color _green = Color(0xFF34A853);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double stroke = size.shortestSide * 0.21;
+    final Offset center = Offset(size.width / 2, size.height / 2);
+    final double radius = (size.shortestSide - stroke) / 2;
+    final Rect rect = Rect.fromCircle(center: center, radius: radius);
+    final Paint paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.butt;
+
+    void arc(double startDegrees, double sweepDegrees, Color color) {
+      paint.color = color;
+      canvas.drawArc(
+        rect,
+        startDegrees * pi / 180,
+        sweepDegrees * pi / 180,
+        false,
+        paint,
+      );
+    }
+
+    // 빨강(위) · 파랑(오른쪽) · 노랑(아래) · 초록(왼쪽)
+    arc(212, 116, _red);
+    arc(-28, 62, _blue);
+    arc(34, 76, _yellow);
+    arc(110, 102, _green);
+
+    // 오른쪽 가로 막대 — G 의 가운데 획
+    canvas.drawRect(
+      Rect.fromLTWH(center.dx, center.dy - stroke / 2, radius + stroke / 2, stroke),
+      Paint()..color = _blue,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _GoogleGMarkPainter oldDelegate) => false;
+}
+
 /// 라벨 · 값 한 줄 (가입 완료 화면의 업체 정보)
 class _AuthInfoRow extends StatelessWidget {
   const _AuthInfoRow({required this.label, required this.value});
@@ -4229,6 +4602,24 @@ class _AuthScreenState extends State<AuthScreen> {
   String? _signInError;
   String? _signUpError;
 
+  /// Google 로그인 오류 안내 (버튼 아래)
+  String? _googleError;
+
+  /// Google 가입 마무리 화면 입력값
+  final TextEditingController _googleName = TextEditingController();
+  final TextEditingController _googleCompanyName = TextEditingController();
+  final TextEditingController _googleJoinCode = TextEditingController();
+  final TextEditingController _googleJoinJobTitle = TextEditingController();
+  _SignUpRole _googleRole = _SignUpRole.owner;
+
+  /// 이름 칸 기본값을 이미 채운 Google 계정 uid — 화면을 다시 그려도 입력을 지우지 않습니다.
+  String? _googleNameUid;
+
+  /// Google 가입 마무리 — 업체 코드 실시간 확인 결과
+  Company? _googleCodeMatch;
+  bool _googleCodeChecking = false;
+  Timer? _googleCodeTimer;
+
   /// Firebase · 인메모리 처리 중 — 버튼을 잠그고 진행 표시를 보여 줍니다.
   bool _busy = false;
 
@@ -4244,6 +4635,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void dispose() {
     _codeLookupTimer?.cancel();
+    _googleCodeTimer?.cancel();
     _loginId.dispose();
     _loginPassword.dispose();
     _companyName.dispose();
@@ -4254,6 +4646,10 @@ class _AuthScreenState extends State<AuthScreen> {
     _joinJobTitle.dispose();
     _joinLoginId.dispose();
     _joinPassword.dispose();
+    _googleName.dispose();
+    _googleCompanyName.dispose();
+    _googleJoinCode.dispose();
+    _googleJoinJobTitle.dispose();
     super.dispose();
   }
 
@@ -4281,6 +4677,12 @@ class _AuthScreenState extends State<AuthScreen> {
       return _buildIssuedCode(context, state, issued, issuedAccount);
     }
 
+    // Google 인증은 끝났지만 users/{uid} 문서가 없으면 가입 마무리 화면으로
+    final GoogleAuthUser? pendingGoogle = state.pendingGoogleUser;
+    if (pendingGoogle != null) {
+      return _buildGoogleSignUp(context, state, pendingGoogle);
+    }
+
     return Scaffold(
       body: DecoratedBox(
         decoration: const BoxDecoration(
@@ -4306,6 +4708,41 @@ class _AuthScreenState extends State<AuthScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: <Widget>[
+                          if (state.canUseGoogleSignIn) ...<Widget>[
+                            GoogleSignInButton(
+                              key: const Key('auth-google-signin'),
+                              busy: _busy,
+                              onPressed: () => _submitGoogleSignIn(state),
+                            ),
+                            if (_googleError != null) _AuthError(_googleError!),
+                            const SizedBox(height: 16),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Divider(
+                                    color: theme.colorScheme.outlineVariant,
+                                  ),
+                                ),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 10),
+                                  child: Text(
+                                    '또는 이메일 계정으로',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Divider(
+                                    color: theme.colorScheme.outlineVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 16),
+                          ],
                           SizedBox(
                             width: double.infinity,
                             child: SegmentedButton<_AuthTab>(
@@ -4997,6 +5434,32 @@ class _AuthScreenState extends State<AuthScreen> {
     });
   }
 
+  /// Google 로그인 — 이미 가입한 계정이면 바로 들어가고,
+  /// 처음이면 상태에 대기 계정이 뜨면서 [build] 가 가입 마무리 화면을 그립니다.
+  Future<void> _submitGoogleSignIn(AppState state) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _googleError = null;
+      _signInError = null;
+      _signUpError = null;
+    });
+    String? error;
+    try {
+      error = await state.signInWithGoogle();
+    } catch (caught) {
+      error = friendlyFirestoreError(caught);
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _googleError = error;
+      // Google 로그인은 역할 선택이 가입 마무리 화면에 있어서 항상 로그인 탭에서 시작합니다.
+      _tab = _AuthTab.signIn;
+    });
+  }
+
   Future<void> _submitOwnerSignUp(AppState state) async {
     if (_busy) return;
     FocusScope.of(context).unfocus();
@@ -5064,6 +5527,399 @@ class _AuthScreenState extends State<AuthScreen> {
       _signUpError = null;
     });
     state.startSession(result.account!);
+  }
+
+  // ── Google 가입 마무리 — 이름 · 역할 · 업체 ────────────────────────────────
+
+  Widget _buildGoogleSignUp(
+    BuildContext context,
+    AppState state,
+    GoogleAuthUser googleUser,
+  ) {
+    final ThemeData theme = Theme.of(context);
+
+    // 처음 보여 줄 때 이름 칸을 Google 프로필 이름으로 채웁니다. (수정 가능)
+    if (_googleNameUid != googleUser.uid) {
+      _googleNameUid = googleUser.uid;
+      _googleName.text = googleUser.suggestedName;
+      _googleCompanyName.clear();
+      _googleJoinCode.clear();
+      _googleJoinJobTitle.clear();
+      _googleRole = _SignUpRole.owner;
+      _googleError = null;
+      _googleCodeMatch = null;
+      _googleCodeChecking = false;
+    }
+
+    final bool isOwner = _googleRole == _SignUpRole.owner;
+    final bool hasCode = _googleJoinCode.text.trim().isNotEmpty;
+    final Company? matched = _googleMatchedCompany(state);
+
+    return Scaffold(
+      body: DecoratedBox(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            colors: <Color>[Color(0xFF0E3457), Color(0xFF1F64A8)],
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+          ),
+        ),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 24, 20, 28),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 470),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 14, 8),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(30),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: const <Widget>[
+                            GoogleGMark(size: 18),
+                            SizedBox(width: 8),
+                            Text(
+                              'Google 계정으로 인증됨',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF3C4043),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    const Text(
+                      'Google 가입 마무리',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.6,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      '${googleUser.email}\n처음 로그인한 계정입니다. 아래 정보만 확인하면 바로 시작합니다.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        height: 1.45,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    AppCard(
+                      padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          TextField(
+                            controller: _googleName,
+                            key: const Key('google-signup-name'),
+                            textInputAction: TextInputAction.next,
+                            decoration: const InputDecoration(
+                              labelText: '이름',
+                              hintText: '예: 김대표',
+                              prefixIcon: Icon(Icons.person_outline_rounded),
+                            ),
+                            onChanged: (_) {
+                              if (_googleError != null) {
+                                setState(() => _googleError = null);
+                              }
+                            },
+                          ),
+                          const SizedBox(height: 16),
+                          SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<_SignUpRole>(
+                              key: const Key('google-signup-role'),
+                              showSelectedIcon: false,
+                              segments: const <ButtonSegment<_SignUpRole>>[
+                                ButtonSegment<_SignUpRole>(
+                                  value: _SignUpRole.owner,
+                                  label: Text('사업자(관리자)'),
+                                ),
+                                ButtonSegment<_SignUpRole>(
+                                  value: _SignUpRole.employee,
+                                  label: Text('직원'),
+                                ),
+                              ],
+                              selected: <_SignUpRole>{_googleRole},
+                              onSelectionChanged: (Set<_SignUpRole> selection) {
+                                setState(() {
+                                  _googleRole = selection.first;
+                                  _googleError = null;
+                                });
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          if (isOwner)
+                            ...<Widget>[
+                              TextField(
+                                controller: _googleCompanyName,
+                                key: const Key('google-signup-company'),
+                                textInputAction: TextInputAction.done,
+                                decoration: const InputDecoration(
+                                  labelText: '회사명',
+                                  hintText: '예: 테스트기업',
+                                  prefixIcon: Icon(Icons.apartment_outlined),
+                                ),
+                                onChanged: (_) {
+                                  if (_googleError != null) {
+                                    setState(() => _googleError = null);
+                                  }
+                                },
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                '가입을 마치면 우리 업체만의 업체 코드(SITE-XXXX)가 자동으로 발급됩니다.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ]
+                          else
+                            ...<Widget>[
+                              TextField(
+                                controller: _googleJoinCode,
+                                key: const Key('google-signup-code'),
+                                textCapitalization:
+                                    TextCapitalization.characters,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 1.2,
+                                ),
+                                decoration: InputDecoration(
+                                  labelText: '업체 코드',
+                                  hintText: '예: ${AppState.demoCompanyCode}',
+                                  prefixIcon:
+                                      const Icon(Icons.vpn_key_outlined),
+                                  suffixIcon: hasCode
+                                      ? (_googleCodeChecking
+                                          ? const Padding(
+                                              padding: EdgeInsets.all(14),
+                                              child: SizedBox(
+                                                width: 16,
+                                                height: 16,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2,
+                                                ),
+                                              ),
+                                            )
+                                          : Icon(
+                                              matched != null
+                                                  ? Icons.check_circle_rounded
+                                                  : Icons
+                                                      .error_outline_rounded,
+                                              color: matched != null
+                                                  ? kAttendanceColor
+                                                  : theme.colorScheme.error,
+                                            ))
+                                      : null,
+                                ),
+                                onChanged: (_) => _onGoogleCodeChanged(state),
+                              ),
+                              if (hasCode)
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.only(top: 8, bottom: 2),
+                                  child: Row(
+                                    children: <Widget>[
+                                      Icon(
+                                        matched != null
+                                            ? Icons.check_circle_rounded
+                                            : Icons.error_outline_rounded,
+                                        size: 15,
+                                        color: matched != null
+                                            ? kAttendanceColor
+                                            : theme.colorScheme.error,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          _googleCodeChecking
+                                              ? '업체 코드 확인 중…'
+                                              : (matched != null
+                                                  ? '업체 확인 · ${matched.name}'
+                                                  : '등록되지 않은 업체 코드입니다'),
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: matched != null
+                                                ? kAttendanceColor
+                                                : theme.colorScheme.error,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              const SizedBox(height: 10),
+                              TextField(
+                                controller: _googleJoinJobTitle,
+                                key: const Key('google-signup-job-title'),
+                                textInputAction: TextInputAction.done,
+                                decoration: const InputDecoration(
+                                  labelText: '직책 (선택)',
+                                  hintText: '예: 철근 · 콘크리트',
+                                  prefixIcon: Icon(Icons.work_outline_rounded),
+                                ),
+                              ),
+                            ],
+                          if (_googleError != null)
+                            _AuthError(_googleError!)
+                          else
+                            const SizedBox(height: 14),
+                          FilledButton(
+                            key: const Key('google-signup-submit'),
+                            onPressed:
+                                _busy ? null : () => _submitGoogleSignUp(state),
+                            style: FilledButton.styleFrom(
+                              minimumSize: const Size.fromHeight(50),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              textStyle: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15,
+                              ),
+                            ),
+                            child: _buttonLabel('가입 완료'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    TextButton(
+                      key: const Key('google-signup-cancel'),
+                      onPressed: _busy ? null : () => _cancelGoogleSignUp(state),
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.white70,
+                      ),
+                      child: const Text('취소'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Google 가입 마무리 화면의 업체 코드 확인 결과 — 입력이 바뀌었으면 이전 결과는 버립니다.
+  Company? _googleMatchedCompany(AppState state) {
+    if (!state.isCloudMode) return state.companyByCode(_googleJoinCode.text);
+    final Company? match = _googleCodeMatch;
+    if (match == null) return null;
+    if (_normalizeCode(match.code) != _normalizeCode(_googleJoinCode.text)) {
+      return null;
+    }
+    return match;
+  }
+
+  static String _normalizeCode(String code) =>
+      code.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+
+  /// 업체 코드 실시간 확인 — 350ms 쉬었다가 Firestore companies 를 조회합니다.
+  void _onGoogleCodeChanged(AppState state) {
+    final String code = _googleJoinCode.text.trim();
+    _googleCodeTimer?.cancel();
+    if (code.isEmpty) {
+      setState(() {
+        _googleCodeMatch = null;
+        _googleCodeChecking = false;
+      });
+      return;
+    }
+    if (!state.isCloudMode) {
+      setState(() {
+        _googleCodeMatch = state.companyByCode(code);
+        _googleCodeChecking = false;
+      });
+      return;
+    }
+    final Company? local = state.companyByCode(code);
+    if (local != null) {
+      setState(() {
+        _googleCodeMatch = local;
+        _googleCodeChecking = false;
+      });
+      return;
+    }
+    setState(() {
+      _googleCodeMatch = null;
+      _googleCodeChecking = true;
+    });
+    _googleCodeTimer = Timer(const Duration(milliseconds: 350), () async {
+      final Company? found = await state.lookupCompanyByCode(code);
+      if (!mounted) return;
+      if (_googleJoinCode.text.trim() != code) return; // 그사이 입력이 바뀜
+      setState(() {
+        _googleCodeMatch = found;
+        _googleCodeChecking = false;
+      });
+    });
+  }
+
+  Future<void> _submitGoogleSignUp(AppState state) async {
+    if (_busy) return;
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _googleError = null;
+    });
+    SignupResult? result;
+    try {
+      if (_googleRole == _SignUpRole.owner) {
+        result = await state.completeGoogleSignUpAsOwner(
+          companyName: _googleCompanyName.text,
+          name: _googleName.text,
+        );
+      } else {
+        result = await state.completeGoogleSignUpAsEmployee(
+          code: _googleJoinCode.text,
+          name: _googleName.text,
+          jobTitle: _googleJoinJobTitle.text,
+        );
+      }
+    } catch (caught) {
+      result = SignupResult.failure(friendlyFirestoreError(caught));
+    }
+    if (!mounted) return;
+    if (!result.isSuccess) {
+      setState(() {
+        _busy = false;
+        _googleError = result!.error;
+      });
+      return;
+    }
+    // 가입이 끝나면 상태가 로그인으로 바뀌어 AuthGate 가 바로 앱 화면을 그립니다.
+    setState(() {
+      _busy = false;
+      _googleError = null;
+      _googleNameUid = null;
+    });
+  }
+
+  Future<void> _cancelGoogleSignUp(AppState state) async {
+    await state.cancelGoogleSignUp();
   }
 
   // ── 사업자 가입 완료 — 업체 코드 발급 화면 ────────────────────────────────

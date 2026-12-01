@@ -107,6 +107,50 @@ class CloudSession {
   final CloudCompany company;
 }
 
+/// Google 로그인으로 확인된 계정 — Firestore `users/{uid}` 문서를 읽기 전 단계입니다.
+///
+/// 처음 로그인한 Google 계정은 이 정보만으로 `가입 마무리` 화면을 채우고,
+/// 이미 가입한 계정이면 이 uid 로 `users/{uid}` 문서를 찾아 바로 들어갑니다.
+class GoogleAuthUser {
+  const GoogleAuthUser({
+    required this.uid,
+    required this.email,
+    required this.displayName,
+    this.photoUrl,
+  });
+
+  final String uid;
+  final String email;
+
+  /// Google 프로필 이름 — 가입 마무리 화면의 이름 칸 기본값입니다. (없으면 빈 문자열)
+  final String displayName;
+  final String? photoUrl;
+
+  /// 이름 칸 기본값 — Google 이름이 없으면 이메일 앞부분을 씁니다.
+  String get suggestedName {
+    final String name = displayName.trim();
+    if (name.isNotEmpty) return name;
+    final int at = email.indexOf('@');
+    return at > 0 ? email.substring(0, at) : '';
+  }
+}
+
+/// Google 로그인 창을 여는 클라이언트.
+///
+/// 실제 웹 실행에서는 [CloudBackend] 가 이 역할을 하고,
+/// 위젯 테스트에서는 가짜 구현을 넘겨 Firebase 없이 화면 흐름을 확인합니다.
+abstract class GoogleAuthClient {
+  /// Google 로그인 창(팝업)을 엽니다.
+  /// · 성공하면 Google 계정 정보
+  /// · 사용자가 창을 닫으면 null
+  /// · 팝업이 차단되면 리디렉션 방식으로 넘어가며 null
+  /// · 실패하면 [CloudException]
+  Future<GoogleAuthUser?> signInWithGoogle();
+
+  /// 리디렉션 방식으로 돌아온 로그인 결과 (없으면 null)
+  Future<GoogleAuthUser?> takeGoogleRedirectResult();
+}
+
 /// 일지에 저장할 사진 한 장 — 화면에서 고르고 압축까지 끝난 JPEG 바이트.
 ///
 /// Firestore `photos` 서브컬렉션 문서로는
@@ -178,7 +222,7 @@ class CloudLogPhoto {
 // 백엔드
 // -----------------------------------------------------------------------------
 
-class CloudBackend {
+class CloudBackend implements GoogleAuthClient {
   CloudBackend({
     FirebaseAuth? auth,
     FirebaseFirestore? firestore,
@@ -272,6 +316,231 @@ class CloudBackend {
     final Map<String, dynamic>? data = snapshot.data();
     if (data == null) return null;
     return _companyFromMap(companyId, data);
+  }
+
+  // ── Google 로그인 ───────────────────────────────────────────────────────────
+
+  /// Google 계정으로 로그인합니다. (팝업 우선, 팝업이 막히면 리디렉션)
+  ///
+  /// 돌려주는 값
+  /// · [GoogleAuthUser] — 인증 성공 (아직 Firestore 문서는 확인 전)
+  /// · null — 사용자가 창을 닫았거나, 리디렉션 방식으로 페이지를 이동하는 중
+  @override
+  Future<GoogleAuthUser?> signInWithGoogle() async {
+    final GoogleAuthProvider provider = GoogleAuthProvider();
+    // 매번 계정 선택 화면을 띄워, 다른 Google 계정으로도 들어올 수 있게 합니다.
+    provider.setCustomParameters(<String, String>{'prompt': 'select_account'});
+    try {
+      final UserCredential credential = await _auth.signInWithPopup(provider);
+      return googleAuthUserFrom(credential.user);
+    } on FirebaseAuthException catch (error) {
+      if (isGooglePopupCancelled(error.code)) return null;
+      if (isGooglePopupBlocked(error.code)) {
+        // 팝업이 차단된 브라우저 — 페이지를 이동하는 리디렉션 방식으로 다시 시도합니다.
+        // (결과는 새로 열린 화면의 [takeGoogleRedirectResult] 가 받습니다)
+        try {
+          await _auth.signInWithRedirect(provider);
+          return null;
+        } on FirebaseAuthException catch (redirectError) {
+          throw CloudException(
+            redirectError.code,
+            friendlyAuthError(redirectError.code),
+          );
+        }
+      }
+      throw CloudException(error.code, friendlyAuthError(error.code));
+    } catch (error) {
+      throw CloudException(
+        'google-sign-in-failed',
+        friendlyAuthError('google-sign-in-failed'),
+      );
+    }
+  }
+
+  /// 리디렉션 방식으로 돌아왔을 때의 Google 로그인 결과.
+  /// (페이지를 새로 연 직후 한 번만 부르면 됩니다)
+  @override
+  Future<GoogleAuthUser?> takeGoogleRedirectResult() async {
+    try {
+      final UserCredential credential = await _auth.getRedirectResult();
+      return googleAuthUserFrom(credential.user);
+    } on FirebaseAuthException catch (error) {
+      if (isGooglePopupCancelled(error.code)) return null;
+      throw CloudException(error.code, friendlyAuthError(error.code));
+    } catch (error) {
+      throw CloudException(
+        'google-sign-in-failed',
+        friendlyAuthError('google-sign-in-failed'),
+      );
+    }
+  }
+
+  /// Google 인증이 끝난 뒤, `users/{uid}` 문서로 세션을 만듭니다.
+  ///
+  /// 문서가 아직 없으면 null 을 돌려주고 **로그아웃하지 않습니다** —
+  /// 화면은 이때 `Google 가입 마무리` 로 넘어가 업체 · 역할을 받습니다.
+  Future<CloudSession?> loadGoogleSession() async {
+    final User? user = _auth.currentUser;
+    if (user == null) {
+      throw const CloudException(
+        'not-signed-in',
+        'Google 로그인이 끝나지 않았습니다. 다시 시도해 주세요.',
+      );
+    }
+    final CloudAccount? account = await _loadAccount(user.uid);
+    if (account == null) return null;
+    final CloudCompany? company = await _loadCompany(account.companyId);
+    if (company == null) {
+      await _auth.signOut();
+      throw const CloudException(
+        'company-doc-missing',
+        '업체 정보를 찾을 수 없습니다. 사업자에게 업체 코드를 확인해 주세요.',
+      );
+    }
+    return CloudSession(account: account, company: company);
+  }
+
+  /// Google 가입 마무리 — 사업자(관리자).
+  ///
+  /// 이미 Google 로그인된 계정에 업체 문서(고유 업체 코드) + users/{uid} 를
+  /// 한 번에(batch) 씁니다. 둘 중 하나만 남는 경우가 없습니다.
+  Future<CloudSession> completeGoogleSignUpOwner({
+    required String companyName,
+    required String name,
+  }) async {
+    final User user = _requireGoogleUser();
+    final String company = companyName.trim();
+    if (company.isEmpty) {
+      throw const CloudException('missing-company', '회사명을 입력해 주세요.');
+    }
+    final String ownerName = name.trim().isEmpty
+        ? (user.displayName?.trim().isNotEmpty == true
+            ? user.displayName!.trim()
+            : '사업자')
+        : name.trim();
+    final String email = (user.email ?? '').trim();
+    if (email.isEmpty) {
+      throw const CloudException(
+        'missing-email',
+        'Google 계정의 이메일을 읽지 못했습니다. 다른 계정으로 시도해 주세요.',
+      );
+    }
+
+    try {
+      final String code = await _uniqueCompanyCode();
+      final DateTime now = DateTime.now();
+      final DocumentReference<Map<String, dynamic>> companyRef =
+          _db.collection('companies').doc();
+      final WriteBatch batch = _db.batch();
+      batch.set(companyRef, <String, dynamic>{
+        'name': company,
+        'code': code,
+        'ownerName': ownerName,
+        'ownerUid': user.uid,
+        'createdAt': Timestamp.fromDate(now),
+      });
+      batch.set(_db.collection('users').doc(user.uid), <String, dynamic>{
+        'uid': user.uid,
+        'email': email,
+        'name': ownerName,
+        'role': 'owner',
+        'companyId': companyRef.id,
+        'jobTitle': '',
+        'hasAdminAccess': true,
+        'signInProvider': 'google',
+        if (user.photoURL != null) 'photoUrl': user.photoURL,
+        'createdAt': Timestamp.fromDate(now),
+      });
+      await batch.commit();
+      return CloudSession(
+        account: CloudAccount(
+          uid: user.uid,
+          email: email,
+          name: ownerName,
+          role: 'owner',
+          companyId: companyRef.id,
+          hasAdminAccess: true,
+        ),
+        company: CloudCompany(
+          id: companyRef.id,
+          name: company,
+          code: code,
+          ownerName: ownerName,
+          createdAt: now,
+        ),
+      );
+    } catch (error) {
+      if (error is CloudException) rethrow;
+      throw CloudException('firestore-failed', friendlyFirestoreError(error));
+    }
+  }
+
+  /// Google 가입 마무리 — 직원. 업체 코드로 업체를 찾고 users/{uid} 를 씁니다.
+  Future<CloudSession> completeGoogleSignUpEmployee({
+    required String code,
+    required String name,
+    required String jobTitle,
+  }) async {
+    final User user = _requireGoogleUser();
+    final String employeeName = name.trim();
+    if (employeeName.isEmpty) {
+      throw const CloudException('missing-name', '이름을 입력해 주세요.');
+    }
+    final String email = (user.email ?? '').trim();
+    if (email.isEmpty) {
+      throw const CloudException(
+        'missing-email',
+        'Google 계정의 이메일을 읽지 못했습니다. 다른 계정으로 시도해 주세요.',
+      );
+    }
+    final CloudCompany? company = await findCompanyByCode(code);
+    if (company == null) {
+      throw const CloudException(
+        'company-not-found',
+        '업체 코드를 찾을 수 없습니다. 사업자에게 코드를 확인해 주세요.',
+      );
+    }
+
+    try {
+      await _db.collection('users').doc(user.uid).set(<String, dynamic>{
+        'uid': user.uid,
+        'email': email,
+        'name': employeeName,
+        'role': 'employee',
+        'companyId': company.id,
+        'jobTitle': jobTitle.trim(),
+        'hasAdminAccess': false,
+        'signInProvider': 'google',
+        if (user.photoURL != null) 'photoUrl': user.photoURL,
+        'createdAt': Timestamp.fromDate(DateTime.now()),
+      });
+    } catch (error) {
+      throw CloudException('firestore-failed', friendlyFirestoreError(error));
+    }
+
+    return CloudSession(
+      account: CloudAccount(
+        uid: user.uid,
+        email: email,
+        name: employeeName,
+        role: 'employee',
+        companyId: company.id,
+        jobTitle: jobTitle.trim(),
+      ),
+      company: company,
+    );
+  }
+
+  /// Google 인증이 끝난 Firebase 사용자를 확인합니다. (없으면 안내 문구)
+  User _requireGoogleUser() {
+    final User? user = _auth.currentUser;
+    if (user == null) {
+      throw const CloudException(
+        'not-signed-in',
+        'Google 로그인 정보가 만료되었습니다. 다시 로그인해 주세요.',
+      );
+    }
+    return user;
   }
 
   // ── 회원가입 ───────────────────────────────────────────────────────────────
@@ -744,6 +1013,30 @@ DateTime? cloudDateTime(Object? value) {
   return null;
 }
 
+/// Firebase Auth 사용자 → [GoogleAuthUser]
+GoogleAuthUser? googleAuthUserFrom(User? user) {
+  if (user == null) return null;
+  return GoogleAuthUser(
+    uid: user.uid,
+    email: (user.email ?? '').trim(),
+    displayName: (user.displayName ?? '').trim(),
+    photoUrl: user.photoURL,
+  );
+}
+
+/// 사용자가 Google 로그인 창을 닫은 경우 (오류로 보지 않음)
+bool isGooglePopupCancelled(String code) {
+  return code == 'popup-closed-by-user' ||
+      code == 'cancelled-popup-request' ||
+      code == 'web-context-cancelled';
+}
+
+/// 브라우저가 Google 로그인 팝업을 막은 경우 — 리디렉션 방식으로 넘어갑니다.
+bool isGooglePopupBlocked(String code) {
+  return code == 'popup-blocked' ||
+      code == 'operation-not-supported-in-this-environment';
+}
+
 /// FirebaseAuthException.code → 화면에 보여 줄 한국어 안내
 String friendlyAuthError(String code) {
   switch (code) {
@@ -767,9 +1060,21 @@ String friendlyAuthError(String code) {
     case 'network-request-failed':
       return '네트워크 연결을 확인한 뒤 다시 시도해 주세요.';
     case 'operation-not-allowed':
-      return '이메일 로그인이 사용 설정되어 있지 않습니다. Firebase 콘솔에서 이메일/비밀번호 로그인을 켜 주세요.';
+      return '이 로그인 방식이 사용 설정되어 있지 않습니다. Firebase 콘솔의 Authentication → Sign-in method 에서 켜 주세요.';
     case 'unauthorized-domain':
       return '이 사이트 주소가 Firebase 승인 도메인에 없습니다. Firebase 콘솔의 승인된 도메인에 추가해 주세요.';
+    case 'popup-blocked':
+      return '브라우저가 Google 로그인 팝업을 막았습니다. 팝업을 허용한 뒤 다시 시도해 주세요.';
+    case 'popup-closed-by-user':
+    case 'cancelled-popup-request':
+    case 'web-context-cancelled':
+      return 'Google 로그인 창이 닫혔습니다. 다시 시도해 주세요.';
+    case 'account-exists-with-different-credential':
+      return '같은 이메일로 다른 방식(이메일 · 비밀번호)으로 가입한 계정이 있습니다. 이메일로 로그인해 주세요.';
+    case 'google-sign-in-failed':
+      return 'Google 로그인을 시작하지 못했습니다. 잠시 후 다시 시도해 주세요.';
+    case 'credential-already-in-use':
+      return '이미 다른 계정에 연결된 Google 계정입니다. 이메일로 로그인해 주세요.';
     case 'requires-recent-login':
       return '보안을 위해 다시 로그인한 뒤 시도해 주세요.';
     case 'internal-error':
