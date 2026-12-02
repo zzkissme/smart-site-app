@@ -33,8 +33,8 @@ Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코�
   `flutter_bootstrap.js` 자체도 10분 캐시에 걸려 예전 엔트리포인트를 계속 가리키기 때문입니다.
   올리기 전에 `index.html` 의 `<script src="flutter_bootstrap.js">` 를
   `flutter_bootstrap.js?v=<커밋>` 로 바꾸면, 새 주소로 받으므로 바로 새 빌드가 열립니다.
-  (지금 배포본은 `?v=528305a` — 광고 배너 자리)
-    예) `sed -i 's|src="flutter_bootstrap.js"|src="flutter_bootstrap.js?v=528305a"|' index.html`
+  (지금 배포본은 `?v=ec92c24` — 광고 배너를 탭 아래로 이동)
+    예) `sed -i 's|src="flutter_bootstrap.js"|src="flutter_bootstrap.js?v=ec92c24"|' index.html`
 
 ## 로컬 실행 방법
 
@@ -153,6 +153,7 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
   AdSense 는 승인된 계정이 필요하고, AdMob 은 iOS/Android 폴더가 아직 없어
   `flutter create --platforms=ios,android` 로 플랫폼을 만든 뒤 붙일 수 있습니다.
 - 테스트: `test/ad_banner_test.dart` — 직원 모드 · 관리자 모드 노출, NavigationBar 바로 아래 위치,
+  아이폰 홈 바 여백(SafeArea)을 배너가 이어받는지,
   320 · 360dp 오버플로 없음, 글자 확대(1.5배) 시에도 높이 유지, 광고 ID 설정 · 미설정 · 직접 배너 · 미리보기 끔 동작.
   (배너 자리 64dp 때문에 360x800 화면의 [직원 출근] 목록에서 네 번째 직원부터는 스크롤해야 보입니다 —
   `test/admin_attendance_layout_test.dart` 도 스크롤 후 확인하도록 함께 고쳤습니다)

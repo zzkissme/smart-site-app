@@ -103,6 +103,25 @@ void main() {
       expect(banner.bottom, closeTo(640, 0.5)); // 화면 맨 아래는 그대로 광고 배너
     });
 
+    testWidgets('아이폰 홈 바 여백 — 배너가 화면 맨 밑에서 여백을 이어받는다',
+        (WidgetTester tester) async {
+      await _setSize(tester, const Size(390, 844));
+      tester.view.padding = const FakeViewPadding(bottom: 34);
+      addTearDown(tester.view.resetPadding);
+
+      await tester.pumpWidget(const SmartSiteApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('demo-employee')));
+      await tester.pumpAndSettle();
+
+      final Rect banner = tester.getRect(find.byType(AdBannerSlot));
+      final Rect navBar = tester.getRect(find.byType(NavigationBar));
+      // 탭이 위, 배너가 아래 — 배너가 홈 바 여백(34dp)을 이어받아 그 위에서 끝납니다.
+      expect(navBar.bottom, lessThanOrEqualTo(banner.top + 0.5));
+      expect(banner.bottom, closeTo(844 - 34, 1));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('좁은 폭(320x568)에서도 높이를 지키고 오버플로가 없다', (WidgetTester tester) async {
       await _pumpSlot(tester, AdConfig.current, size: const Size(320, 568));
 
