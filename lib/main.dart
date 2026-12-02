@@ -7186,6 +7186,41 @@ class _MetaTag extends StatelessWidget {
 
 /// 현장 하나의 일지 작성 화면 — 목록에서 현장을 눌러 들어옵니다.
 /// 상단 뒤로가기로 현장 목록([EmployeeLogTab])으로 돌아갑니다.
+/// 현장 일지 자재 입력에 쓰는 단위 목록.
+/// 면적은 '㎡' 대신 'm' 로 적고, 기본값인 '개'를 맨 앞에 둡니다.
+const List<String> kMaterialUnits = <String>[
+  '개',
+  '포',
+  '장',
+  'm',
+  '톤',
+  'kg',
+  '롤',
+  '대',
+];
+
+/// 새 자재를 입력할 때 처음 잡혀 있는 단위.
+const String kDefaultMaterialUnit = '개';
+
+/// 회사 직원 칩을 켜고 끌 때의 투입 인원.
+///
+/// · 칩을 켜면 이름이 등록된 인원보다 모자라지 않게 맞춥니다(칩 수만큼 늘어남).
+/// · 칩을 끄면 1명 줄이고, 남은 이름 수 아래로는 내려가지 않습니다.
+/// · 직접 늘려 둔 인원(이름 없는 인원)은 그대로 두므로 5명 중 한 명을 빼면 4명입니다.
+/// · 최소 1명은 남깁니다.
+int workerCountAfterToggle({
+  required int current,
+  required int namedCount,
+  required bool selecting,
+}) {
+  int next = selecting
+      ? (current < namedCount ? namedCount : current)
+      : (current - 1);
+  if (next < namedCount) next = namedCount;
+  if (next < 1) next = 1;
+  return next;
+}
+
 class SiteLogEntryScreen extends StatefulWidget {
   const SiteLogEntryScreen({
     super.key,
@@ -7213,18 +7248,9 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
   // 자재
   final TextEditingController _materialNameController = TextEditingController();
   final TextEditingController _quantityController = TextEditingController();
-  String _unit = '포';
+  String _unit = kDefaultMaterialUnit;
   final List<MaterialUsage> _materials = <MaterialUsage>[];
-  static const List<String> _units = <String>[
-    '포',
-    '개',
-    '장',
-    'm²',
-    '톤',
-    'kg',
-    '롤',
-    '대',
-  ];
+  static const List<String> _units = kMaterialUnits;
 
   // 사진
   final List<SitePhoto> _photos = <SitePhoto>[];
@@ -7286,25 +7312,30 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
       }
       _workerNameController.clear();
       // 이름을 등록하면 총 인원이 모자라지 않도록 자동 보정
-      if (_workerCount < _workerNames.length) {
-        _workerCount = _workerNames.length;
-      }
+      _workerCount = workerCountAfterToggle(
+        current: _workerCount,
+        namedCount: _workerNames.length,
+        selecting: true,
+      );
     });
   }
 
   // ── 작업자 선택 ───────────────────────────────────────────────────────────
-  /// 회사 직원 칩을 눌렀을 때 —— 투입 인원에 넣거나 뺍니다.
+  /// 회사 직원 칩을 눌렀을 때 —— 투입 인원에 넣거나 뺀다.
+  /// 넣을 때는 이름 수만큼 늘리고, **뺄 때는 1명 줄여** 총 인원이 바로 따라갑니다.
   void _toggleWorker(String name) {
     setState(() {
-      if (_workerNames.contains(name)) {
-        _workerNames.remove(name);
-      } else {
+      final bool selecting = !_workerNames.contains(name);
+      if (selecting) {
         _workerNames.add(name);
+      } else {
+        _workerNames.remove(name);
       }
-      // 이름으로 넣은 인원이 총 인원보다 많아지지 않도록 맞춤
-      if (_workerCount < _workerNames.length) {
-        _workerCount = _workerNames.length;
-      }
+      _workerCount = workerCountAfterToggle(
+        current: _workerCount,
+        namedCount: _workerNames.length,
+        selecting: selecting,
+      );
     });
   }
 
