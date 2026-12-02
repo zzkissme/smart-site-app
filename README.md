@@ -27,7 +27,8 @@ Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코�
 - 단, `main.dart.js` 는 같은 이름이라 GitHub Pages 캐시(`max-age=600`)와 브라우저 캐시에
   이전 빌드가 남을 수 있습니다(최대 10분). 바로 확인해야 할 때는 `main.dart.js` 를 `main.<커밋>.dart.js`
   처럼 버전이 붙은 이름으로 함께 올리고 `flutter_bootstrap.js` 안의 `main.dart.js` 참조를 그 이름으로 바꿉니다.
-  (2026-12-02 대시보드 배포 때 이렇게 올렸습니다. 다음 빌드에서는 다시 `main.dart.js` 로 재생성됩니다.)
+  (2026-12-02 대시보드 배포 때 이렇게 올렸고, 같은 날 일지 수정 배포도 `main.17814d7.dart.js` 로 올렸습니다.
+  다음 빌드에서는 다시 `main.dart.js` 로 재생성됩니다.)
 
 ## 로컬 실행 방법
 
