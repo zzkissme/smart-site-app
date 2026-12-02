@@ -4057,7 +4057,7 @@ class ProfileSheet extends StatelessWidget {
             const SizedBox(height: 14),
             Text(
               account.canUseAdminWorkspace
-                  ? '직원에게 업체 코드를 알려 주면 같은 업체로 가입할 수 있습니다.'
+                  ? '위 카드의 링크를 직원에게 보내면 업체 코드 없이 바로 가입합니다.'
                   : '우리 업체 코드는 관리자에게 받으세요.',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: scheme.onSurfaceVariant,
