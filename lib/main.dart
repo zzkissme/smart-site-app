@@ -5475,7 +5475,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
         decoration: InputDecoration(
           labelText: '업체 코드',
-          hintText: '예: ${AppState.demoCompanyCode}',
+          hintText: '예: SITE-1234',
           prefixIcon: const Icon(Icons.vpn_key_outlined),
           suffixIcon: hasCode
               ? (_codeChecking
@@ -5984,7 +5984,7 @@ class _AuthScreenState extends State<AuthScreen> {
                                 ),
                                 decoration: InputDecoration(
                                   labelText: '업체 코드',
-                                  hintText: '예: ${AppState.demoCompanyCode}',
+                                  hintText: '예: SITE-1234',
                                   prefixIcon:
                                       const Icon(Icons.vpn_key_outlined),
                                   suffixIcon: hasCode

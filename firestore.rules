@@ -1,0 +1,128 @@
+rules_version = '2';
+
+// =============================================================================
+//  오늘도 출근 — Firestore 실사용 보안 규칙 (프로젝트 smart-site-app-5aae6)
+// =============================================================================
+//  · 로그인하지 않은 요청은 업체 코드 확인(이름만 보이는 공개 색인) 말고는 모두 막습니다.
+//  · 자료는 업체(companyId) 단위로 나뉘고, 같은 업체 소속 로그인 사용자만 읽고 씁니다.
+//  · 앱 코드(lib/cloud_backend.dart)가 실제로 쓰는 경로와 1:1로 맞춰 두었습니다.
+//
+//    company_codes/{code}                        업체 코드 → { companyId, name }  (가입 전 확인용)
+//    companies/{companyId}                       업체 (ownerUid · name · code · ownerName · businessNumber)
+//    companies/{companyId}/projects/{id}         현장
+//    companies/{companyId}/attendance/{id}       출근 기록
+//    companies/{companyId}/daily_logs/{id}       현장 일지
+//    companies/{companyId}/daily_logs/{id}/photos/{photoId}   사진 (base64)
+//    users/{uid}                                 계정 (role · companyId · hasAdminAccess)
+//
+//  콘솔: Firestore Database → 규칙 탭에 이 파일 내용을 붙여넣고 게시합니다.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // 로그인한 사용자의 users/{uid} 문서
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function myCompanyId() {
+      return userDoc().companyId;
+    }
+
+    // 그 업체의 사업자(대표) 본인인가
+    function isOwnerOf(companyId) {
+      return isSignedIn()
+        && userDoc().role == 'owner'
+        && userDoc().companyId == companyId;
+    }
+
+    // 그 업체 소속 직원(사업자 포함)인가
+    function isMemberOf(companyId) {
+      return isSignedIn() && myCompanyId() == companyId;
+    }
+
+    // ── 업체 코드 색인 ────────────────────────────────────────────────────────
+    //  직원 가입 화면은 로그인하기 전에도 "업체 확인 · ○○" 을 보여 줘야 합니다.
+    //  그래서 업체 문서(companies) 대신 이름만 담은 이 색인을 공개 읽기로 열어 두고,
+    //  대표자 이름 · 사업자등록번호는 색인에 넣지 않습니다.
+    match /company_codes/{code} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && request.resource.data.keys().hasOnly(['companyId', 'name', 'createdAt'])
+        && request.resource.data.companyId is string
+        && request.resource.data.name is string;
+      allow update: if isSignedIn()
+        && isOwnerOf(resource.data.companyId)
+        && request.resource.data.companyId == resource.data.companyId;
+      allow delete: if isSignedIn() && isOwnerOf(resource.data.companyId);
+    }
+
+    // ── 업체 ──────────────────────────────────────────────────────────────────
+    match /companies/{companyId} {
+      // 사업자 본인, 또는 같은 업체 소속 직원만 업체 문서를 읽습니다. (목록 조회는 막음)
+      allow get: if isSignedIn()
+        && (resource.data.ownerUid == request.auth.uid || isMemberOf(companyId));
+      allow list: if false;
+
+      // 사업자 가입 — 로그인한 본인을 ownerUid 로 하는 업체만 새로 만들 수 있습니다.
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.keys().hasOnly(
+             ['name', 'code', 'ownerName', 'ownerUid', 'businessNumber', 'createdAt']);
+
+      // 업체 정보 수정 · 삭제는 그 업체 사업자만
+      allow update, delete: if isSignedIn()
+        && resource.data.ownerUid == request.auth.uid;
+
+      // 현장 · 출근 기록 · 현장 일지 — 같은 업체 소속 로그인 사용자
+      match /{collection}/{docId} {
+        allow read: if isMemberOf(companyId);
+        allow write: if isMemberOf(companyId);
+      }
+
+      // 현장 일지 사진 — 일지 문서 아래 photos 서브컬렉션
+      match /daily_logs/{logId}/photos/{photoId} {
+        allow read: if isMemberOf(companyId);
+        allow write: if isMemberOf(companyId);
+      }
+    }
+
+    // ── 계정 ──────────────────────────────────────────────────────────────────
+    match /users/{userId} {
+      // 본인 문서, 또는 같은 업체 직원 목록(관리자 화면 · 인원 배정)만 조회
+      allow get: if isSignedIn()
+        && (request.auth.uid == userId || myCompanyId() == resource.data.companyId);
+      allow list: if isSignedIn()
+        && myCompanyId() == resource.data.companyId;
+
+      // 가입할 때 본인 문서만 만듭니다. (role 은 owner / employee 두 가지)
+      allow create: if isSignedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == userId
+        && request.resource.data.role in ['owner', 'employee'];
+
+      // 본인 문서 수정 — 단, 소속 업체(companyId)와 역할(role)은 바꿀 수 없습니다.
+      // 같은 업체 사업자는 직원의 관리자 권한(hasAdminAccess)만 켜고 끌 수 있습니다.
+      allow update: if isSignedIn() && (
+        (request.auth.uid == userId
+          && request.resource.data.companyId == resource.data.companyId
+          && request.resource.data.role == resource.data.role)
+        || (isOwnerOf(resource.data.companyId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hasAdminAccess']))
+      );
+
+      allow delete: if false;
+    }
+
+    // 그 밖의 모든 경로는 기본으로 막습니다.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

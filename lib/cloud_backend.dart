@@ -9,6 +9,7 @@
 //  두 경우를 같은 화면 코드로 다룰 수 있습니다.
 //
 //  Firestore 구조
+//    company_codes/{code}                   업체 코드 → 업체 색인 (공개 읽기 · 이름만)
 //    companies/{companyId}                  업체 (name, code, ownerName, businessNumber, createdAt)
 //    users/{uid}                            계정 (email, name, role, companyId, jobTitle)
 //    companies/{companyId}/projects/{id}     현장
@@ -457,6 +458,12 @@ class CloudBackend implements GoogleAuthClient {
         if (user.photoURL != null) 'photoUrl': user.photoURL,
         'createdAt': Timestamp.fromDate(now),
       });
+      // 직원이 업체 코드로 업체를 찾을 때 쓰는 공개 색인 (이름만 담습니다)
+      batch.set(_db.collection('company_codes').doc(code), <String, dynamic>{
+        'companyId': companyRef.id,
+        'name': company,
+        'createdAt': Timestamp.fromDate(now),
+      });
       await batch.commit();
       return CloudSession(
         account: CloudAccount(
@@ -525,6 +532,10 @@ class CloudBackend implements GoogleAuthClient {
       throw CloudException('firestore-failed', friendlyFirestoreError(error));
     }
 
+    // 가입 전 미리보기에서는 색인의 이름만 읽었으므로, 가입이 끝난 뒤
+    // 업체 문서를 다시 읽어 대표자 이름까지 담은 세션을 돌려줍니다.
+    final CloudCompany? joinedCompany = await _loadCompanyQuietly(company.id);
+
     return CloudSession(
       account: CloudAccount(
         uid: user.uid,
@@ -534,7 +545,7 @@ class CloudBackend implements GoogleAuthClient {
         companyId: company.id,
         jobTitle: jobTitle.trim(),
       ),
-      company: company,
+      company: joinedCompany ?? company,
     );
   }
 
@@ -593,6 +604,12 @@ class CloudBackend implements GoogleAuthClient {
         'jobTitle': '',
         // 사업자는 항상 관리자 화면을 씁니다. (직원 권한 설정 화면의 배지도 이 값을 봅니다)
         'hasAdminAccess': true,
+        'createdAt': Timestamp.fromDate(now),
+      });
+      // 직원이 업체 코드로 업체를 찾을 때 쓰는 공개 색인 (이름만 담습니다)
+      await _db.collection('company_codes').doc(code).set(<String, dynamic>{
+        'companyId': companyRef.id,
+        'name': companyName,
         'createdAt': Timestamp.fromDate(now),
       });
       return CloudSession(
@@ -672,6 +689,10 @@ class CloudBackend implements GoogleAuthClient {
       throw CloudException('firestore-failed', friendlyFirestoreError(error));
     }
 
+    // 가입 전 미리보기에서는 색인의 이름만 읽었으므로, 가입이 끝난 뒤
+    // 업체 문서를 다시 읽어 대표자 이름까지 담은 세션을 돌려줍니다.
+    final CloudCompany? joinedCompany = await _loadCompanyQuietly(company.id);
+
     return CloudSession(
       account: CloudAccount(
         uid: user.uid,
@@ -681,27 +702,49 @@ class CloudBackend implements GoogleAuthClient {
         companyId: company.id,
         jobTitle: jobTitle,
       ),
-      company: company,
+      company: joinedCompany ?? company,
     );
   }
 
   /// 업체 코드로 업체 조회 — 직원 가입 화면의 실시간 확인과 가입 제출에 씁니다.
   /// 코드는 대소문자 · 공백 · 하이픈 표기를 구분하지 않습니다.
+  ///
+  /// 가입 전(로그인 전)에도 업체 이름을 보여 줘야 하므로, 업체 문서(companies)를
+  /// 직접 뒤지지 않고 공개 색인 `company_codes/{code}` 를 읽습니다.
+  /// 색인에는 업체 id 와 이름만 있어 대표자 이름 · 사업자등록번호는 드러나지 않습니다.
   Future<CloudCompany?> findCompanyByCode(String code) async {
     final List<String> candidates = companyCodeCandidates(code);
     if (candidates.isEmpty) return null;
     for (final String candidate in candidates) {
-      final QuerySnapshot<Map<String, dynamic>> snapshot = await _db
-          .collection('companies')
-          .where('code', isEqualTo: candidate)
-          .limit(1)
-          .get();
-      if (snapshot.docs.isNotEmpty) {
-        final QueryDocumentSnapshot<Map<String, dynamic>> doc = snapshot.docs.first;
-        return _companyFromMap(doc.id, doc.data());
-      }
+      final DocumentSnapshot<Map<String, dynamic>> indexDoc =
+          await _db.collection('company_codes').doc(candidate).get();
+      if (!indexDoc.exists) continue;
+      final Map<String, dynamic> data = indexDoc.data() ?? <String, dynamic>{};
+      final String companyId = (data['companyId'] as String?) ?? '';
+      if (companyId.isEmpty) continue;
+      final String name = (data['name'] as String?) ?? '업체';
+      // 로그인한 같은 업체 직원이면 대표자 이름까지 담은 업체 문서를 읽고,
+      // 가입 전이면 색인의 이름만으로 답합니다.
+      final CloudCompany? full = await _loadCompanyQuietly(companyId);
+      if (full != null) return full;
+      return CloudCompany(
+        id: companyId,
+        name: name,
+        code: candidate,
+        ownerName: '',
+        createdAt: cloudDateTime(data['createdAt']) ?? DateTime.now(),
+      );
     }
     return null;
+  }
+
+  /// 업체 문서를 읽되, 권한이 없거나 없으면 null (가입 전 미리보기용)
+  Future<CloudCompany?> _loadCompanyQuietly(String companyId) async {
+    try {
+      return await _loadCompany(companyId);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 입력한 코드를 Firestore 에 저장된 표기 후보로 바꿉니다. (예: site1234 → SITE-1234)
@@ -715,16 +758,16 @@ class CloudBackend implements GoogleAuthClient {
   }
 
   /// 중복 없는 SITE-XXXX 코드 발급
+  ///
+  /// companies 는 로그인한 업체 관계자만 읽을 수 있으므로(실사용 보안 규칙),
+  /// 코드 중복 확인은 공개 색인 company_codes/{code} 문서의 존재 여부로 합니다.
   Future<String> _uniqueCompanyCode() async {
     final Random random = Random();
     for (int attempt = 0; attempt < 40; attempt++) {
       final String code = 'SITE-${1000 + random.nextInt(9000)}';
-      final QuerySnapshot<Map<String, dynamic>> snapshot = await _db
-          .collection('companies')
-          .where('code', isEqualTo: code)
-          .limit(1)
-          .get();
-      if (snapshot.docs.isEmpty) return code;
+      final DocumentSnapshot<Map<String, dynamic>> taken =
+          await _db.collection('company_codes').doc(code).get();
+      if (!taken.exists) return code;
     }
     throw const CloudException(
       'code-exhausted',
