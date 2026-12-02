@@ -33,8 +33,8 @@ Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코�
   `flutter_bootstrap.js` 자체도 10분 캐시에 걸려 예전 엔트리포인트를 계속 가리키기 때문입니다.
   올리기 전에 `index.html` 의 `<script src="flutter_bootstrap.js">` 를
   `flutter_bootstrap.js?v=<커밋>` 로 바꾸면, 새 주소로 받으므로 바로 새 빌드가 열립니다.
-  (지금 배포본은 `?v=20e8fb3` — 초대 링크 자동 입력 · 사업자등록번호 검증, 엔트리포인트 `main.20e8fb3.dart.js`)
-    예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=20e8fb3"|' index.html`
+  (지금 배포본은 `?v=4becaf6` — 데모 개인정보 제거 · 업체 '테스트기업', 엔트리포인트 `main.4becaf6.dart.js`)
+    예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=4becaf6"|' index.html`
 
 ## 로컬 실행 방법
 
@@ -321,7 +321,8 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 ### Firestore 구조
 
 ```
-companies/{companyId}                    { name, code, ownerName, ownerUid, createdAt }
+company_codes/{code}                     { companyId, name, createdAt }   ← 업체 코드 색인 (공개 읽기 · 이름만)
+companies/{companyId}                    { name, code, ownerName, ownerUid, businessNumber, createdAt }
 users/{uid}                              { uid, email, name, role: 'owner'|'employee', companyId, jobTitle, hasAdminAccess, createdAt }
 companies/{companyId}/projects/{id}      { name, address, client, startDate, status, assignedEmployeeNames }
 companies/{companyId}/attendance/{id}    { employeeName, checkIn }
@@ -356,43 +357,30 @@ companies/{companyId}/daily_logs/{logId}/photos/{photoId}
   사진을 많이 쓰게 되면 Blaze(종량제) 전환 또는 Storage 사용을 검토하세요.
 
 - 직원 목록: `users` 컬렉션에서 `where('companyId', isEqualTo: companyId)` 구독
-- 직원 가입: `companies` 컬렉션에서 `where('code', isEqualTo: ...)` 로 업체 확인 후 가입
+- 직원 가입: 공개 색인 `company_codes/{code}` 문서를 읽어 업체를 확인합니다. (로그인 전에도 확인되도록
+  대표자 이름 · 사업자등록번호는 색인에 넣지 않습니다 — 업체 문서 `companies` 는 같은 업체 로그인 사용자만 읽기)
 - 데모 체험은 이 컬렉션들을 전혀 건드리지 않습니다(메모리 시드만 사용).
 
-### 보안 규칙 (중요)
+### 보안 규칙 (2026-12-02 · 실사용 규칙 게시 완료)
 
-지금 이 Firebase 프로젝트의 Firestore 규칙은 **테스트 모드(모든 읽기 · 쓰기 허용)** 로 되어 있습니다.
-그래서 웹에서 로그인 없이도 접근이 됩니다. 운영 전에는 아래처럼 로그인 사용자에게만 열고,
-업체(companyId) 단위로 나누는 규칙으로 바꾸는 것을 권합니다. (Firebase 콘솔 → Firestore → 규칙)
+Firestore 규칙은 **테스트 모드가 아니라 실사용 규칙**으로 바뀌었습니다. 규칙 원본은 저장소의
+`firestore.rules`, Firebase CLI 로 다시 게시할 때는 `firebase deploy --only firestore:rules` 입니다.
+(콘솔 → Firestore → 규칙 탭에 게시된 내용도 같은 규칙입니다)
 
-```
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    function me() { return request.auth != null; }
-    match /users/{uid} {
-      allow read: if me();
-      allow create: if me() && request.auth.uid == uid;
-      allow update: if me() && request.auth.uid == uid;
-    }
-    match /companies/{cid} {
-      allow read: if me();
-      allow create: if me();
-      allow update: if me();
-      match /{document=**} {
-        allow read, write: if me();
-      }
-    }
-  }
-}
-```
+- **비로그인 차단** — 업체 코드 색인(`company_codes`)의 `get` 만 공개이고, 나머지는 모두 `request.auth != null`.
+- **업체 코드는 이름만** — 색인에는 `companyId` · `name` 만 있어, 코드를 아는 사람도 대표자 이름 · 사업자등록번호는 볼 수 없습니다.
+- **업체 단위 격리** — `companies/{companyId}` 와 그 아래 현장 · 출근 · 일지 · 사진은
+  `users/{uid}.companyId` 가 같은 로그인 사용자만 읽고 씁니다. (`companies` 목록 조회는 막음)
+- **계정** — `users/{uid}` 는 본인 문서만 만들 수 있고, 같은 업체 직원 목록만 조회됩니다.
+  본인 문서에서 `companyId` · `role` 은 바꿀 수 없고, 사업자는 같은 업체 직원의 `hasAdminAccess` 만 켜고 끌 수 있습니다.
+- **업체 문서** — 새 업체는 `ownerUid` 가 본인일 때만 만들 수 있고, 수정 · 삭제는 그 업체 사업자만.
 
 ## 다음 단계에서 이어 붙일 지점
 
 1. ~~Firebase~~ — 완료. `AppState` 의 `checkIn`, `addSiteLog`, `addProject`, `toggleProjectStatus`,
    `toggleProjectMember` 가 실제로 Firestore 에 쓰고, 구독(`snapshots`)이 화면을 다시 맞춥니다.
-   다음은 보안 규칙을 로그인 기반으로 강화하고(`## Firebase 연동` 참고), 업체 코드 중복 확인을
-   트랜잭션으로 바꾸는 일입니다.
+   보안 규칙은 실사용 규칙으로 게시했습니다(`## Firebase 연동` 의 `### 보안 규칙`). 다음은 업체 코드
+   발급을 트랜잭션으로 바꿔 동시 가입 시 중복을 막는 일입니다.
 2. ~~image_picker~~ — 완료. `사진 추가` 버튼이 `image_picker`(`maxWidth/maxHeight: 1024, imageQuality: 70`)로
    사진을 고르고, `image` 패키지로 JPEG · 약 250KB 이하로 압축해 Firestore 사진 문서(`photos/{photoId}`)로 남깁니다.
    (테스트에서는 `PhotoPickerService.override` 로 가짜 사진을 넣습니다)
