@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="/smart-site-app/">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="오늘도 출근 — 현장 · 인력 관리 앱">
+
+  <!--
+    뷰포트 meta 는 반드시 실제 태그로 있어야 합니다. (주석 처리하면 iOS Safari 가
+    앱을 980px 데스크톱 폭으로 먼저 그리고, 두 번 탭 확대를 기다리는 약 350ms 탭
+    지연을 남깁니다. 그 지연 때문에 입력창을 눌렀을 때 키보드를 여는 포커스가
+    사용자 제스처 밖에서 실행되어, 첫 탭에는 키보드가 올라오지 않고 두 번 눌러야
+    뜨는 문제가 생깁니다. — flutter/flutter#129324, #190487)
+
+    viewport-fit=cover 는 넣지 않았습니다. 넣으면 앱이 화면 전체를 덮어
+    노치 · 홈 인디케이터를 SafeArea 로 직접 피해야 해서, 지금 화면 배치를
+    그대로 두려고 뺐습니다.
+  -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="오늘도 출근">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>오늘도 출근</title>
+  <link rel="manifest" href="manifest.json">
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      /* 두 번 탭 확대를 기다리지 않고 첫 탭을 바로 앱에 전달합니다.
+         (핀치 확대 · 스크롤은 그대로 동작합니다) */
+      touch-action: manipulation;
+      -webkit-text-size-adjust: 100%;
+      -webkit-tap-highlight-color: transparent;
+      overscroll-behavior: none;
+    }
+  </style>
+</head>
+<body>
+  <!--
+    You can customize the "flutter_bootstrap.js" script.
+    This is useful to provide a custom configuration to the Flutter loader
+    or to give the user feedback during the initialization process.
+
+    For more details:
+    * https://docs.flutter.dev/platform-integration/web/initialization
+  -->
+  <script src="flutter_bootstrap.js?v=4becaf6" async></script>
+</body>
+</html>
