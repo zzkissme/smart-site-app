@@ -59,6 +59,13 @@
 //    - 로그인 · 가입은 업체(Company) 단위입니다. 사업자가 가입하면 업체 코드가
 //      발급되어 그 업체의 빈 공간이 열리고, 직원은 업체 코드를 넣어 같은 업체로
 //      들어옵니다. 데이터는 업체별로 나뉘어 있고, 지금 로그인한 업체의 것만 보입니다.
+//    - 업체 코드 옆 복사 버튼은 코드가 아니라 **초대 링크**
+//      (`.../smart-site-app/?code=SITE-1234`)를 복사합니다. 링크를 연 직원은
+//      회원가입 → 직원 탭에 업체 코드가 미리 채워진 채로 열립니다.
+//      (lib/invite_link.dart · Google 가입 마무리 화면까지 이어집니다)
+//    - 사업자 가입에는 사업자등록번호(10자리)를 받습니다. 국세청 체크섬으로
+//      오타 · 가짜 번호를 가입 전에 걸러내고, 공공데이터포털 키가 있으면
+//      계속사업자 / 휴업 / 폐업 상태까지 조회합니다. (lib/business_lookup.dart)
 //    - 관리자 모드는 [대시보드] · [직원 출근] · [프로젝트] 세 탭입니다.
 //      [직원 출근] 에서 달을 골라 직원별 출근일수를 리스트로 보고, 직원을 누르면
 //      그 달 출근 날짜를 확인합니다. 직원 모드의 출근 등록/취소가 즉시 반영됩니다.
@@ -75,7 +82,9 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'ad_banner.dart';
+import 'business_lookup.dart';
 import 'cloud_backend.dart';
+import 'invite_link.dart';
 import 'photo_codec.dart';
 
 Future<void> main() async {
@@ -207,6 +216,7 @@ class SmartSiteApp extends StatefulWidget {
     this.cloud,
     this.cloudInitError,
     this.googleAuth,
+    this.initialUri,
   });
 
   /// Firebase 백엔드 — 웹 실행에서는 main() 이 넘겨 줍니다.
@@ -220,6 +230,11 @@ class SmartSiteApp extends StatefulWidget {
   /// 위젯 테스트에서는 가짜 구현을 넘겨 Google 가입 흐름을 확인합니다.
   final GoogleAuthClient? googleAuth;
 
+  /// 앱을 처음 연 주소 — 초대 링크(`?code=업체코드`)를 읽을 때 씁니다.
+  /// 넘기지 않으면 지금 열려 있는 주소([Uri.base])를 읽습니다.
+  /// (위젯 테스트에서 초대 링크를 흉내 낼 때만 넘깁니다)
+  final Uri? initialUri;
+
   @override
   State<SmartSiteApp> createState() => _SmartSiteAppState();
 }
@@ -230,6 +245,7 @@ class _SmartSiteAppState extends State<SmartSiteApp> {
     cloud: widget.cloud,
     cloudInitError: widget.cloudInitError,
     googleAuth: widget.googleAuth,
+    initialUri: widget.initialUri,
   );
 
   @override
@@ -684,6 +700,7 @@ class Company {
     required this.code,
     required this.ownerName,
     required this.createdAt,
+    this.businessNumber = '',
   });
 
   final String id;
@@ -693,6 +710,15 @@ class Company {
   final String code;
   final String ownerName;
   final DateTime createdAt;
+
+  /// 사업자등록번호 (숫자 10자리 · 예: `1248100998`).
+  /// 사업자 가입 때 받아 Firestore companies/{companyId} 에도 저장합니다.
+  /// 예전 문서 · 로컬 가입은 빈 문자열입니다.
+  final String businessNumber;
+
+  /// `124-81-00998` 처럼 보여 줄 때 쓰는 표기 (없으면 빈 문자열)
+  String get businessNumberLabel =>
+      businessNumber.isEmpty ? '' : formatBusinessNumber(businessNumber);
 }
 
 /// 로그인 계정 — 한 사람은 하나의 업체에 속합니다.
@@ -814,10 +840,16 @@ class AppState extends ChangeNotifier {
     CloudBackend? cloud,
     String? cloudInitError,
     GoogleAuthClient? googleAuth,
+    Uri? initialUri,
+    BusinessRegistryClient? businessRegistry,
   })  : _cloud = cloud,
         cloudInitError = cloudInitError,
         // 웹 실행에서는 CloudBackend 가 Google 로그인 창 역할도 합니다.
         _googleAuth = googleAuth ?? cloud,
+        // 초대 링크(`?code=업체코드`)로 들어왔으면 코드를 기억해 두었다가
+        // 로그인 전 회원가입 → 직원 화면에 미리 채워 줍니다.
+        inviteCode = inviteCodeFromUri(initialUri ?? Uri.base),
+        _businessRegistry = businessRegistry ?? BusinessRegistryClient(),
         _sessionReady = cloud == null ||
             cloudInitError != null ||
             cloud.currentUid == null {
@@ -831,6 +863,16 @@ class AppState extends ChangeNotifier {
 
   /// Google 로그인 창 클라이언트 (웹에서는 [_cloud], 테스트에서는 가짜 구현)
   final GoogleAuthClient? _googleAuth;
+
+  /// 초대 링크(`?code=업체코드`)로 앱을 열었을 때의 업체 코드 (없으면 null).
+  ///
+  /// 로그인 전 화면이 이 값을 읽어 `회원가입 → 직원` 탭과 업체 코드 칸을 미리 채웁니다.
+  /// (이미 로그인된 상태라면 지금 세션을 그대로 씁니다)
+  final String? inviteCode;
+
+  /// 사업자등록번호 상태조회 클라이언트 (공공데이터포털 국세청 API)
+  /// — 서비스 키가 없으면 체크섬 검증까지만 합니다. (lib/business_lookup.dart)
+  final BusinessRegistryClient _businessRegistry;
 
   /// Google 계정으로 로그인할 수 있는 환경인지 — 로그인 화면의 Google 버튼 노출 여부
   bool get canUseGoogleSignIn => _googleAuth != null;
@@ -1098,9 +1140,11 @@ class AppState extends ChangeNotifier {
 
   /// Google 가입 마무리 — 사업자(관리자).
   /// 새 업체와 고유 업체 코드(SITE-XXXX)를 만들고 users/{uid} 를 쓴 뒤 바로 들어갑니다.
+  /// 사업자등록번호는 체크섬(+공공데이터 키가 있으면 국세청 상태)을 통과해야 합니다.
   Future<SignupResult> completeGoogleSignUpAsOwner({
     required String companyName,
     required String name,
+    String businessNumber = '',
   }) async {
     final GoogleAuthUser? googleUser = _pendingGoogleUser;
     if (googleUser == null) {
@@ -1113,6 +1157,12 @@ class AppState extends ChangeNotifier {
     final String ownerName =
         name.trim().isEmpty ? googleUser.suggestedName : name.trim();
     if (ownerName.isEmpty) return const SignupResult.failure('이름을 입력해 주세요.');
+    final String? businessError = await verifyBusinessNumber(
+      businessNumber,
+      registry: _businessRegistry,
+    );
+    if (businessError != null) return SignupResult.failure(businessError);
+    final String businessDigits = businessNumberDigits(businessNumber);
 
     final CloudBackend? cloud = _cloud;
     if (cloud != null) {
@@ -1120,6 +1170,7 @@ class AppState extends ChangeNotifier {
         final CloudSession session = await cloud.completeGoogleSignUpOwner(
           companyName: company,
           name: ownerName,
+          businessNumber: businessDigits,
         );
         final Company model = _registerCloudCompany(session.company);
         final Account account = _accountFromCloud(session.account);
@@ -1140,6 +1191,7 @@ class AppState extends ChangeNotifier {
       code: _generateCompanyCode(),
       ownerName: ownerName,
       createdAt: DateTime.now(),
+      businessNumber: businessDigits,
     );
     companies.add(created);
     _workspaces.putIfAbsent(created.id, () => CompanyWorkspace());
@@ -1303,11 +1355,13 @@ class AppState extends ChangeNotifier {
   /// 사업자 가입 — Firebase Auth 계정 → 새 업체와 고유 업체 코드(SITE-XXXX)
   /// → Firestore companies/{companyId} + users/{uid}(role: owner)
   /// (로그인은 가입 완료 화면에서 [관리자 화면 시작하기] 를 누를 때 합니다)
+  /// 사업자등록번호는 체크섬(+공공데이터 키가 있으면 국세청 상태)을 통과해야 합니다.
   Future<SignupResult> createCompanyAccount({
     required String companyName,
     required String ownerName,
     required String email,
     required String password,
+    String businessNumber = '',
   }) async {
     final String company = companyName.trim();
     final String owner = ownerName.trim();
@@ -1319,6 +1373,12 @@ class AppState extends ChangeNotifier {
     if (owner.isEmpty) {
       return const SignupResult.failure('대표자(관리자) 이름을 입력해 주세요.');
     }
+    final String? businessError = await verifyBusinessNumber(
+      businessNumber,
+      registry: _businessRegistry,
+    );
+    if (businessError != null) return SignupResult.failure(businessError);
+    final String businessDigits = businessNumberDigits(businessNumber);
     final String? emailError = validateEmail(mail);
     if (emailError != null) return SignupResult.failure(emailError);
     final String? passwordError = validatePassword(password);
@@ -1332,6 +1392,7 @@ class AppState extends ChangeNotifier {
           ownerName: owner,
           email: mail,
           password: password,
+          businessNumber: businessDigits,
         );
         final Company model = _registerCloudCompany(session.company);
         return SignupResult.success(_accountFromCloud(session.account), model);
@@ -1353,6 +1414,7 @@ class AppState extends ChangeNotifier {
       code: _generateCompanyCode(),
       ownerName: owner,
       createdAt: DateTime.now(),
+      businessNumber: businessDigits,
     );
     companies.add(created);
     _workspaces[created.id] = CompanyWorkspace();
@@ -1502,6 +1564,7 @@ class AppState extends ChangeNotifier {
         code: c.code,
         ownerName: c.ownerName,
         createdAt: c.createdAt,
+        businessNumber: c.businessNumber,
       );
 
   Account _accountFromCloud(CloudAccount c) => Account(
@@ -3793,23 +3856,57 @@ class CompanyCodeCard extends StatelessWidget {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '링크로 보내면 직원 가입 때 코드가 자동 입력됩니다',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontSize: 11,
+                        height: 1.2,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ],
                 ),
               ),
               IconButton(
                 onPressed: () => copyToClipboard(
                   context,
-                  company.code,
-                  message: '업체 코드 ${company.code} 를 복사했습니다',
+                  buildInviteLink(company.code),
+                  message: '초대 링크가 복사되었습니다. 직원이 열면 업체 코드가 자동 입력돼요',
                 ),
-                icon: const Icon(Icons.copy_rounded, size: 18),
-                tooltip: '업체 코드 복사',
+                icon: const Icon(Icons.link_rounded, size: 18),
+                tooltip: '초대 링크 복사',
                 style: IconButton.styleFrom(
                   backgroundColor: scheme.surfaceContainerHighest,
                   foregroundColor: scheme.onSurfaceVariant,
                 ),
               ),
             ],
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              key: const Key('copy-company-code-only'),
+              onPressed: () => copyToClipboard(
+                context,
+                company.code,
+                message: '업체 코드 ${company.code} 를 복사했습니다',
+              ),
+              icon: const Icon(Icons.vpn_key_outlined, size: 15),
+              label: const Text('코드만 복사'),
+              style: TextButton.styleFrom(
+                foregroundColor: scheme.onSurfaceVariant,
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 30),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
           ),
           if (onManagePermissions != null) ...<Widget>[
             const SizedBox(height: 12),
@@ -4602,6 +4699,103 @@ enum _AuthTab { signIn, signUp }
 /// 회원가입 역할
 enum _SignUpRole { owner, employee }
 
+/// 사업자등록번호 입력칸 — 숫자만 받아 `000-00-00000` 으로 자동 포맷합니다.
+class BusinessNumberInputFormatter extends TextInputFormatter {
+  const BusinessNumberInputFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final String digits = businessNumberDigits(newValue.text);
+    final String limited =
+        digits.length > 10 ? digits.substring(0, 10) : digits;
+    final String text = formatBusinessNumber(limited);
+    return TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
+  }
+}
+
+/// 사업자등록번호 입력칸 + 입력 상태 안내
+/// (사업자 가입 · Google 가입 마무리 화면에서 같이 씁니다)
+class BusinessNumberField extends StatelessWidget {
+  const BusinessNumberField({
+    super.key,
+    required this.controller,
+    required this.fieldKey,
+    this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final Key fieldKey;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final ColorScheme scheme = theme.colorScheme;
+    final String digits = businessNumberDigits(controller.text);
+    final bool complete = digits.length == 10;
+    final bool valid = complete && isValidBusinessNumber(digits);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        TextField(
+          key: fieldKey,
+          controller: controller,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.next,
+          inputFormatters: const <TextInputFormatter>[
+            BusinessNumberInputFormatter(),
+          ],
+          decoration: InputDecoration(
+            labelText: '사업자등록번호',
+            hintText: '000-00-00000',
+            prefixIcon: const Icon(Icons.badge_outlined),
+            suffixIcon: !complete
+                ? null
+                : Icon(
+                    valid ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+                    color: valid ? kAttendanceColor : scheme.error,
+                  ),
+          ),
+          onChanged: onChanged,
+        ),
+        if (complete)
+          Padding(
+            padding: const EdgeInsets.only(top: 8, left: 4),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  valid ? Icons.check_circle_rounded : Icons.error_outline_rounded,
+                  size: 15,
+                  color: valid ? kAttendanceColor : scheme.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    valid
+                        ? '사업자등록번호 확인됨'
+                        : '사업자등록번호가 올바르지 않습니다. 숫자를 다시 확인해 주세요.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: valid ? kAttendanceColor : scheme.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 /// 앱 첫 화면 — 로그인 · 회원가입 · 데모 체험
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -4618,6 +4812,7 @@ class _AuthScreenState extends State<AuthScreen> {
   final TextEditingController _loginPassword = TextEditingController();
   final TextEditingController _companyName = TextEditingController();
   final TextEditingController _ownerName = TextEditingController();
+  final TextEditingController _ownerBusinessNumber = TextEditingController();
   final TextEditingController _ownerPassword = TextEditingController();
   final TextEditingController _joinCode = TextEditingController();
   final TextEditingController _joinName = TextEditingController();
@@ -4634,9 +4829,13 @@ class _AuthScreenState extends State<AuthScreen> {
   /// Google 가입 마무리 화면 입력값
   final TextEditingController _googleName = TextEditingController();
   final TextEditingController _googleCompanyName = TextEditingController();
+  final TextEditingController _googleBusinessNumber = TextEditingController();
   final TextEditingController _googleJoinCode = TextEditingController();
   final TextEditingController _googleJoinJobTitle = TextEditingController();
   _SignUpRole _googleRole = _SignUpRole.owner;
+
+  /// 초대 링크(`?code=업체코드`)로 들어왔을 때 한 번만 채우기 위한 표시
+  bool _inviteApplied = false;
 
   /// 이름 칸 기본값을 이미 채운 Google 계정 uid — 화면을 다시 그려도 입력을 지우지 않습니다.
   String? _googleNameUid;
@@ -4666,6 +4865,7 @@ class _AuthScreenState extends State<AuthScreen> {
     _loginPassword.dispose();
     _companyName.dispose();
     _ownerName.dispose();
+    _ownerBusinessNumber.dispose();
     _ownerPassword.dispose();
     _joinCode.dispose();
     _joinName.dispose();
@@ -4674,9 +4874,31 @@ class _AuthScreenState extends State<AuthScreen> {
     _joinPassword.dispose();
     _googleName.dispose();
     _googleCompanyName.dispose();
+    _googleBusinessNumber.dispose();
     _googleJoinCode.dispose();
     _googleJoinJobTitle.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_inviteApplied) return;
+    _inviteApplied = true;
+
+    // 초대 링크(`.../?code=SITE-1234`)로 들어왔으면
+    // 회원가입 → 직원 탭을 열고 업체 코드를 미리 채워 둡니다.
+    final AppState state = AppScope.of(context);
+    final String? invite = state.inviteCode;
+    if (invite == null) return;
+    _tab = _AuthTab.signUp;
+    _role = _SignUpRole.employee;
+    _joinCode.text = invite;
+    // 업체 확인(조회)은 첫 화면을 그린 다음에 — 그사이 코드 칸에는 코드가 보입니다.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _onCodeChanged(state);
+    });
   }
 
   /// 버튼 안의 진행 표시 — 처리 중이면 동그라미, 아니면 글자
@@ -5160,6 +5382,14 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
       ),
       const SizedBox(height: 10),
+      BusinessNumberField(
+        controller: _ownerBusinessNumber,
+        fieldKey: const Key('auth-owner-business-number'),
+        onChanged: (_) => setState(() {
+          if (_signUpError != null) _signUpError = null;
+        }),
+      ),
+      const SizedBox(height: 10),
       TextField(
         controller: _loginId,
         key: const Key('auth-owner-login-id'),
@@ -5498,6 +5728,7 @@ class _AuthScreenState extends State<AuthScreen> {
       result = await state.createCompanyAccount(
         companyName: _companyName.text,
         ownerName: _ownerName.text,
+        businessNumber: _ownerBusinessNumber.text,
         email: _loginId.text,
         password: _ownerPassword.text,
       );
@@ -5569,12 +5800,25 @@ class _AuthScreenState extends State<AuthScreen> {
       _googleNameUid = googleUser.uid;
       _googleName.text = googleUser.suggestedName;
       _googleCompanyName.clear();
+      _googleBusinessNumber.clear();
       _googleJoinCode.clear();
       _googleJoinJobTitle.clear();
       _googleRole = _SignUpRole.owner;
       _googleError = null;
       _googleCodeMatch = null;
       _googleCodeChecking = false;
+
+      // 초대 링크(`?code=...`)로 들어왔다면 직원 가입에 코드를 그대로 이어 줍니다.
+      final String? invite = state.inviteCode;
+      if (invite != null) {
+        _googleRole = _SignUpRole.employee;
+        _googleJoinCode.text = invite;
+        _googleCodeChecking = state.isCloudMode;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _onGoogleCodeChanged(state);
+        });
+      }
     }
 
     final bool isOwner = _googleRole == _SignUpRole.owner;
@@ -5716,6 +5960,15 @@ class _AuthScreenState extends State<AuthScreen> {
                                   color: theme.colorScheme.onSurfaceVariant,
                                   height: 1.35,
                                 ),
+                              ),
+                              const SizedBox(height: 10),
+                              BusinessNumberField(
+                                controller: _googleBusinessNumber,
+                                fieldKey:
+                                    const Key('google-signup-business-number'),
+                                onChanged: (_) => setState(() {
+                                  if (_googleError != null) _googleError = null;
+                                }),
                               ),
                             ]
                           else
@@ -5917,6 +6170,7 @@ class _AuthScreenState extends State<AuthScreen> {
         result = await state.completeGoogleSignUpAsOwner(
           companyName: _googleCompanyName.text,
           name: _googleName.text,
+          businessNumber: _googleBusinessNumber.text,
         );
       } else {
         result = await state.completeGoogleSignUpAsEmployee(
@@ -5994,7 +6248,7 @@ class _AuthScreenState extends State<AuthScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '${company.name} 업체 공간이 새로 열렸습니다.\n아래 업체 코드로 직원들이 가입할 수 있습니다.',
+                    '${company.name} 업체 공간이 새로 열렸습니다.\n아래 초대 링크로 직원을 부를 수 있습니다.',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       fontSize: 13.5,
@@ -6040,7 +6294,8 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                         const SizedBox(height: 4),
                         const Text(
-                          '직원 가입 때 이 코드를 입력합니다',
+                          '링크를 보내면 직원 가입 때 코드가 자동 입력됩니다',
+                          textAlign: TextAlign.center,
                           style: TextStyle(
                             color: Colors.white70,
                             fontSize: 12.5,
@@ -6051,11 +6306,12 @@ class _AuthScreenState extends State<AuthScreen> {
                           key: const Key('issued-code-copy'),
                           onPressed: () => copyToClipboard(
                             context,
-                            company.code,
-                            message: '업체 코드 ${company.code} 를 복사했습니다',
+                            buildInviteLink(company.code),
+                            message:
+                                '초대 링크가 복사되었습니다. 직원이 열면 업체 코드가 자동 입력돼요',
                           ),
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('업체 코드 복사'),
+                          icon: const Icon(Icons.link_rounded, size: 18),
+                          label: const Text('초대 링크 복사'),
                           style: FilledButton.styleFrom(
                             minimumSize: const Size.fromHeight(44),
                             backgroundColor: Colors.white,
@@ -6065,6 +6321,24 @@ class _AuthScreenState extends State<AuthScreen> {
                             ),
                             textStyle:
                                 const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                        ),
+                        TextButton.icon(
+                          key: const Key('issued-code-copy-code-only'),
+                          onPressed: () => copyToClipboard(
+                            context,
+                            company.code,
+                            message: '업체 코드 ${company.code} 를 복사했습니다',
+                          ),
+                          icon: const Icon(Icons.vpn_key_outlined, size: 15),
+                          label: const Text('코드만 복사'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white70,
+                            visualDensity: VisualDensity.compact,
+                            textStyle: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ],
@@ -6077,6 +6351,13 @@ class _AuthScreenState extends State<AuthScreen> {
                         _AuthInfoRow(label: '업체명', value: company.name),
                         Divider(color: theme.colorScheme.outlineVariant),
                         _AuthInfoRow(label: '대표자', value: company.ownerName),
+                        if (company.businessNumberLabel.isNotEmpty) ...<Widget>[
+                          Divider(color: theme.colorScheme.outlineVariant),
+                          _AuthInfoRow(
+                            label: '사업자등록번호',
+                            value: company.businessNumberLabel,
+                          ),
+                        ],
                         Divider(color: theme.colorScheme.outlineVariant),
                         _AuthInfoRow(label: '이메일', value: account.loginId),
                       ],

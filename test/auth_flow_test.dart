@@ -56,6 +56,8 @@ void main() {
     await tester.enterText(
         find.byKey(const Key('auth-owner-login-id')), 'hb@example.com');
     await tester.enterText(
+        find.byKey(const Key('auth-owner-business-number')), '124-81-00998');
+    await tester.enterText(
         find.byKey(const Key('auth-owner-password')), 'hanbit1234');
     await _tap(tester, find.byKey(const Key('auth-owner-submit')));
 
@@ -122,6 +124,8 @@ void main() {
     await tester.enterText(find.byKey(const Key('auth-owner-name')), '이대표');
     await tester.enterText(
         find.byKey(const Key('auth-owner-login-id')), 'short@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-business-number')), '124-81-00998');
     await tester.enterText(find.byKey(const Key('auth-owner-password')), '123');
     await _tap(tester, find.byKey(const Key('auth-owner-submit')));
 
@@ -142,6 +146,8 @@ void main() {
     await tester.enterText(find.byKey(const Key('auth-owner-name')), '박대표');
     await tester.enterText(
         find.byKey(const Key('auth-owner-login-id')), 'pw@example.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-business-number')), '124-81-00998');
     await tester.enterText(
         find.byKey(const Key('auth-owner-password')), 'correct123');
     await _tap(tester, find.byKey(const Key('auth-owner-submit')));

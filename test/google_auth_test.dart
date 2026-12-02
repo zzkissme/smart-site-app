@@ -134,6 +134,8 @@ void main() {
     // ── 2) 회사명 입력 → 가입 완료 → 바로 관리자 화면 ────────────────────
     await tester.enterText(
         find.byKey(const Key('google-signup-company')), '구글건설');
+    await tester.enterText(
+        find.byKey(const Key('google-signup-business-number')), '124-81-00998');
     await _tap(tester, find.byKey(const Key('google-signup-submit')));
 
     expect(find.text('사업자 계정 · 관리자 화면'), findsOneWidget);
@@ -165,6 +167,8 @@ void main() {
     expect(find.text('Google 가입 마무리'), findsOneWidget);
     await tester.enterText(
         find.byKey(const Key('google-signup-company')), '한빛건설');
+    await tester.enterText(
+        find.byKey(const Key('google-signup-business-number')), '124-81-00998');
     await _tap(tester, find.byKey(const Key('google-signup-submit')));
     final String code = _issuedCode(tester);
 
@@ -209,6 +213,8 @@ void main() {
     await tester.enterText(find.byKey(const Key('auth-owner-name')), '이대표');
     await tester.enterText(
         find.byKey(const Key('auth-owner-login-id')), 'same@gmail.com');
+    await tester.enterText(
+        find.byKey(const Key('auth-owner-business-number')), '124-81-00998');
     await tester.enterText(
         find.byKey(const Key('auth-owner-password')), 'same1234');
     await _tap(tester, find.byKey(const Key('auth-owner-submit')));

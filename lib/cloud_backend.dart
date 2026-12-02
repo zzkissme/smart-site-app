@@ -9,7 +9,7 @@
 //  두 경우를 같은 화면 코드로 다룰 수 있습니다.
 //
 //  Firestore 구조
-//    companies/{companyId}                  업체 (name, code, ownerName, createdAt)
+//    companies/{companyId}                  업체 (name, code, ownerName, businessNumber, createdAt)
 //    users/{uid}                            계정 (email, name, role, companyId, jobTitle)
 //    companies/{companyId}/projects/{id}     현장
 //    companies/{companyId}/attendance/{id}   출근 기록
@@ -59,6 +59,7 @@ class CloudCompany {
     required this.code,
     required this.ownerName,
     required this.createdAt,
+    this.businessNumber = '',
   });
 
   final String id;
@@ -66,6 +67,9 @@ class CloudCompany {
   final String code;
   final String ownerName;
   final DateTime createdAt;
+
+  /// 사업자등록번호 (숫자 10자리 · 사업자 가입 때 저장 · 예전 문서는 빈 문자열)
+  final String businessNumber;
 }
 
 /// Firestore `users/{uid}` 한 건
@@ -407,6 +411,7 @@ class CloudBackend implements GoogleAuthClient {
   Future<CloudSession> completeGoogleSignUpOwner({
     required String companyName,
     required String name,
+    String businessNumber = '',
   }) async {
     final User user = _requireGoogleUser();
     final String company = companyName.trim();
@@ -437,6 +442,7 @@ class CloudBackend implements GoogleAuthClient {
         'code': code,
         'ownerName': ownerName,
         'ownerUid': user.uid,
+        'businessNumber': businessNumber,
         'createdAt': Timestamp.fromDate(now),
       });
       batch.set(_db.collection('users').doc(user.uid), <String, dynamic>{
@@ -467,6 +473,7 @@ class CloudBackend implements GoogleAuthClient {
           code: code,
           ownerName: ownerName,
           createdAt: now,
+          businessNumber: businessNumber,
         ),
       );
     } catch (error) {
@@ -551,6 +558,7 @@ class CloudBackend implements GoogleAuthClient {
     required String ownerName,
     required String email,
     required String password,
+    String businessNumber = '',
   }) async {
     final UserCredential credential;
     try {
@@ -573,6 +581,7 @@ class CloudBackend implements GoogleAuthClient {
         'code': code,
         'ownerName': ownerName,
         'ownerUid': user.uid,
+        'businessNumber': businessNumber,
         'createdAt': Timestamp.fromDate(now),
       });
       await _db.collection('users').doc(user.uid).set(<String, dynamic>{
@@ -601,6 +610,7 @@ class CloudBackend implements GoogleAuthClient {
           code: code,
           ownerName: ownerName,
           createdAt: now,
+          businessNumber: businessNumber,
         ),
       );
     } catch (error) {
@@ -986,6 +996,7 @@ class CloudBackend implements GoogleAuthClient {
       code: (data['code'] as String?) ?? '',
       ownerName: (data['ownerName'] as String?) ?? '',
       createdAt: _toDateTime(data['createdAt']) ?? DateTime.now(),
+      businessNumber: (data['businessNumber'] as String?) ?? '',
     );
   }
 

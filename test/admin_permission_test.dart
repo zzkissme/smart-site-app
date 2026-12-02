@@ -53,6 +53,8 @@ Future<String> _signUpOwner(WidgetTester tester) async {
   await tester.enterText(find.byKey(const Key('auth-company-name')), '한빛건설');
   await tester.enterText(find.byKey(const Key('auth-owner-name')), '김대표');
   await tester.enterText(
+      find.byKey(const Key('auth-owner-business-number')), '124-81-00998');
+  await tester.enterText(
       find.byKey(const Key('auth-owner-login-id')), 'hb@example.com');
   await tester.enterText(
       find.byKey(const Key('auth-owner-password')), 'hanbit1234');
@@ -110,6 +112,7 @@ void main() {
     final SignupResult owner = await state.createCompanyAccount(
       companyName: '한빛건설',
       ownerName: '김대표',
+      businessNumber: '124-81-00998',
       email: 'hb@example.com',
       password: 'hanbit1234',
     );
