@@ -43,8 +43,10 @@ void main() {
     await _openProjectTab(tester);
     await _openFirstProjectDetail(tester);
 
-    // 상단 — 총 인원 지표는 그대로 두고 시작일이 함께 보입니다.
-    expect(find.text('최근 투입 인력'), findsOneWidget);
+    // 상단 — 총 투입인원(연인원) 지표는 그대로 두고 시작일이 함께 보입니다.
+    // 하남 A-2 일지 8명 + 7명 = 15명 (대시보드 카드·상단 숫자와 같은 값)
+    expect(find.text('총 투입인원'), findsOneWidget);
+    expect(find.text('15명'), findsOneWidget);
     expect(find.text('시작일'), findsOneWidget);
     // 시드 프로젝트의 시작일 2026-09-01 (화)
     expect(find.text('2026.09.01 (화)'), findsOneWidget);

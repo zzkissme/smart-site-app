@@ -1,8 +1,9 @@
 // 관리자 대시보드 개편 테스트 (프로젝트별 일별 인원 · 프로젝트별 자재 통합)
 //
-// · 상단 요약에 '총 인원' · '작업 일수'가 맨 앞에 보이는지
+// · 상단 요약에 '총 투입인원' · '작업 일수'가 맨 앞에 보이는지
 // · '일별 인원투입현황'이 프로젝트 카드별로 묶이고, 카드 안에 그 프로젝트의
-//   날짜별 인원(12월 2일 (수) · 8명)이 보이는지
+//   날짜별 인원(12월 2일 (수) · 8명)이 이름 없이 한 줄로 보이는지
+// · 카드 요약이 '작업 N일 · 총 N명'이고 '일지 N건'은 빠졌는지
 // · '자재 사용내역'이 프로젝트별 블록 하나씩으로 합산되어 보이는지
 // · '현장 사진' 과 '오늘 직원별 출근 현황' 이 그대로 남아 있는지
 // · 프로젝트 필터(전체 / 현장별)를 고르면 그 프로젝트 카드만 남는지
@@ -69,10 +70,11 @@ void main() {
     final DateTime twoDaysAgo = today.subtract(const Duration(days: 2));
 
     // ── ① 상단 요약 ───────────────────────────────────────────────────
-    expect(find.text('총 인원'), findsOneWidget);
+    expect(find.text('총 투입인원'), findsOneWidget);
     expect(find.text('작업 일수'), findsOneWidget);
-    // 시드 일지의 작업자 4명 (김민수 · 박지훈 · 이수진 · 최영호)
-    expect(_summaryValue('dashboard-summary-workers', '4'), findsOneWidget);
+    // 일자별 인원 배지의 합 — 하남 8+7=15, 판교 4+3=7, 서초 2 → 24명.
+    // (예전에는 고유 이름 4명을 세서 일지 숫자와 달랐습니다)
+    expect(_summaryValue('dashboard-summary-workers', '24'), findsOneWidget);
     // 일지가 기록된 날: 오늘 · 어제 · 그저께 · 5일 전 = 4일
     expect(_summaryValue('dashboard-summary-days', '4'), findsOneWidget);
     expect(find.textContaining('오늘 출근 3명'), findsOneWidget);
@@ -87,13 +89,14 @@ void main() {
       find.descendant(of: hannam, matching: find.text('하남 A-2 물류센터 신축')),
       findsOneWidget,
     );
+    // 카드 요약: '일지 N건' 없이 작업 일수 · 총 투입인원(8+7=15명)만
     expect(
-      find.descendant(of: hannam, matching: find.text('일지 2건 · 작업 2일')),
+      find.descendant(of: hannam, matching: find.text('작업 2일 · 총 15명')),
       findsOneWidget,
     );
     expect(
-      find.descendant(of: hannam, matching: find.text('총 4명')),
-      findsOneWidget,
+      find.descendant(of: hannam, matching: find.textContaining('일지 2건')),
+      findsNothing,
     );
     // 오늘 8명 · 어제 7명이 이 카드 안의 날짜 줄에 보입니다.
     expect(
@@ -110,6 +113,21 @@ void main() {
       ),
       findsOneWidget,
     );
+    // 날짜 줄에는 인원 이름이 더 이상 붙지 않습니다. (날짜 + 인원 배지 한 줄)
+    expect(
+      find.descendant(
+        of: _projectDayRow('p1', today),
+        matching: find.textContaining('이수진'),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+        of: _projectDayRow('p1', yesterday),
+        matching: find.textContaining('김민수'),
+      ),
+      findsNothing,
+    );
     expect(
       find.descendant(
         of: _projectDayRow('p1', yesterday),
@@ -119,17 +137,25 @@ void main() {
     );
     expect(find.text(_compactDate(yesterday)), findsOneWidget);
 
-    // 성남 판교 근생 신축 카드 — 오늘 4명 · 그저께 3명
+    // 성남 판교 근생 신축 카드 — 오늘 4명 · 그저께 3명 → 총 7명
     final Finder gyeongsan = _projectCard('p2');
     expect(gyeongsan, findsOneWidget);
     expect(
-      find.descendant(of: gyeongsan, matching: find.text('총 3명')),
+      find.descendant(of: gyeongsan, matching: find.text('작업 2일 · 총 7명')),
       findsOneWidget,
     );
     expect(
       find.descendant(
         of: _projectDayRow('p2', today),
         matching: find.text('4명'),
+      ),
+      findsOneWidget,
+    );
+    // 서울 서초 오피스 리모델링 — 5일 전 2명 → 총 2명
+    expect(
+      find.descendant(
+        of: _projectCard('p3'),
+        matching: find.text('작업 1일 · 총 2명'),
       ),
       findsOneWidget,
     );
@@ -207,15 +233,22 @@ void main() {
     await tester.tap(find.byKey(const Key('dashboard-filter-p2')));
     await tester.pumpAndSettle();
 
-    // 성남 판교 근생 신축 — 일지 2건, 작업자 3명(김민수 · 박지훈 · 최영호), 작업 2일
-    expect(_summaryValue('dashboard-summary-workers', '3'), findsOneWidget);
+    // 성남 판교 근생 신축 — 작업 2일, 오늘 4명 + 그저께 3명 = 총 7명
+    expect(_summaryValue('dashboard-summary-workers', '7'), findsOneWidget);
     expect(_summaryValue('dashboard-summary-days', '2'), findsOneWidget);
 
-    // 인원투입현황에는 판교 카드만, 그 안에 오늘 4명 · 그저께 3명
+    // 인원투입현황에는 판교 카드만, 카드 요약도 총 7명
     final DateTime today = _today();
     expect(_projectCard('p2'), findsOneWidget);
     expect(_projectCard('p1'), findsNothing);
     expect(_projectCard('p3'), findsNothing);
+    expect(
+      find.descendant(
+        of: _projectCard('p2'),
+        matching: find.text('작업 2일 · 총 7명'),
+      ),
+      findsOneWidget,
+    );
     expect(
       find.descendant(
         of: _projectDayRow('p2', today),
@@ -276,7 +309,7 @@ void main() {
     await _setSize(tester, const Size(360, 800));
     await _openDashboard(tester);
 
-    expect(find.text('총 인원'), findsOneWidget);
+    expect(find.text('총 투입인원'), findsOneWidget);
     expect(find.text('작업 일수'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
@@ -356,7 +389,31 @@ void main() {
     ]);
     expect(merged.first.label, '시멘트 68포');
 
-    expect(workerNamesOfLogs(logs).length, 2);
+    // 일자별 인원의 합만 셉니다 — 8 + 7 = 15명 (배정 인원만 있는 오늘 줄은 제외)
+    final List<DailyWorkforce> days = <DailyWorkforce>[
+      DailyWorkforce(
+        day: today,
+        names: const <String>['이수진', '박지훈', '최영호'],
+        logCount: 1,
+        reportedWorkerCount: 8,
+        hasLog: true,
+      ),
+      DailyWorkforce(
+        day: today.subtract(const Duration(days: 1)),
+        names: const <String>['김민수', '이수진'],
+        logCount: 1,
+        reportedWorkerCount: 7,
+        hasLog: true,
+      ),
+      DailyWorkforce(
+        day: today,
+        names: const <String>['김민수', '박지훈'],
+        logCount: 0,
+        reportedWorkerCount: 0,
+        hasLog: false,
+      ),
+    ];
+    expect(totalWorkerCountOfDays(days), 15);
     expect(workDayCountOfLogs(logs), 1);
   });
 }

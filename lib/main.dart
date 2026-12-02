@@ -2095,16 +2095,12 @@ class AppState extends ChangeNotifier {
         .length;
   }
 
-  /// 이 프로젝트 일지에 등장한 작업자(작성자 포함) 이름 집합
-  Set<String> workersOfProject(String projectId) {
-    final Set<String> names = <String>{};
-    for (final SiteLog l in logs) {
-      if (l.projectId != projectId) continue;
-      names.add(l.author);
-      names.addAll(l.workerNames);
-    }
-    return names;
-  }
+  /// 프로젝트의 총 투입인원(연인원) — 일지에 기록된 날짜별 인원의 합.
+  ///
+  /// 대시보드 프로젝트 카드의 `총 N명`·상단 `총 투입인원`·프로젝트 상세 지표가
+  /// 모두 이 값을 써서, 날짜 줄에 보이는 인원수의 합과 정확히 같습니다.
+  int totalWorkersForProject(String projectId) =>
+      totalWorkerCountOfDays(dailyWorkforceForProject(projectId));
 
   /// 프로젝트의 시작일 — 저장된 시작일이 없으면 이 현장의 첫 일지 날짜.
   ///
@@ -8257,8 +8253,6 @@ class _ProjectWorkforce {
   const _ProjectWorkforce({
     required this.project,
     required this.days,
-    required this.workerNames,
-    required this.logCount,
   });
 
   final Project project;
@@ -8266,17 +8260,14 @@ class _ProjectWorkforce {
   /// 그 프로젝트의 날짜별 투입 인원 (최신순)
   final List<DailyWorkforce> days;
 
-  /// 일지에 기록된 사람 (작성자 포함 · 중복 제거) — 카드의 '총 N명'
-  final Set<String> workerNames;
-
-  /// 그 프로젝트에 등록된 일지 수
-  final int logCount;
-
   /// 가장 최근 날짜 (카드 정렬용)
   DateTime get latestDay => days.first.day;
 
   /// 일지가 기록된 날짜 수 — 카드의 '작업 N일'
   int get workDayCount => days.where((DailyWorkforce d) => d.hasLog).length;
+
+  /// 일지에 기록된 날짜별 인원의 합(연인원) — 카드의 '총 N명'
+  int get totalWorkerCount => totalWorkerCountOfDays(days);
 }
 
 /// 대시보드 '자재 사용내역'의 프로젝트 블록 한 개 —
@@ -8297,16 +8288,14 @@ class _ProjectMaterials {
   final int logCount;
 }
 
-/// 일지 목록에 등장한 작업자 이름 (작성자 포함 · 중복 제거)
-/// — 대시보드 '총 인원'은 일지에 기록된 사람을 기준으로 셉니다.
-Set<String> workerNamesOfLogs(List<SiteLog> logs) {
-  final Set<String> names = <String>{};
-  for (final SiteLog log in logs) {
-    names.add(log.author);
-    names.addAll(log.workerNames);
-  }
-  return names;
-}
+/// 날짜별 투입 인원의 합(연인원) — 대시보드 상단 `총 투입인원`·프로젝트 카드 `총 N명`
+///
+/// 일지에 기록된 날의 [DailyWorkforce.workerCount]만 더합니다. 같은 날 일지가 여러 건이어도
+/// `dailyWorkforceForProject`가 그 날을 한 값으로 묶어 주므로 날짜 줄의 인원수와 정확히 맞습니다.
+/// (아직 일지가 없는 오늘의 `배정 N명` 줄은 실제 투입 기록이 아니므로 빼고 셉니다)
+int totalWorkerCountOfDays(Iterable<DailyWorkforce> days) => days
+    .where((DailyWorkforce day) => day.hasLog)
+    .fold<int>(0, (int sum, DailyWorkforce day) => sum + day.workerCount);
 
 /// 일지가 기록된 날짜 수 — 대시보드 '작업 일수'
 int workDayCountOfLogs(List<SiteLog> logs) =>
@@ -8405,15 +8394,8 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     for (final Project project in scopeProjects) {
       final List<DailyWorkforce> days = state.dailyWorkforceForProject(project.id);
       if (days.isEmpty) continue;
-      final List<SiteLog> projectLogs =
-          filtered.where((SiteLog l) => l.projectId == project.id).toList();
       workforceGroups.add(
-        _ProjectWorkforce(
-          project: project,
-          days: days,
-          workerNames: workerNamesOfLogs(projectLogs),
-          logCount: projectLogs.length,
-        ),
+        _ProjectWorkforce(project: project, days: days),
       );
     }
     // 최근에 인원이 기록된 현장이 먼저 오도록 (같으면 원래 현장 순서)
@@ -8431,7 +8413,12 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     };
 
     // ── 상단 요약 ────────────────────────────────────────────────────────
-    final Set<String> workers = workerNamesOfLogs(filtered);
+    // 총 투입인원 = 프로젝트 카드의 `총 N명`을 모두 더한 값(연인원).
+    // 카드와 같은 합계 함수를 써서 두 숫자가 항상 일치합니다.
+    final int totalWorkers = workforceGroups.fold<int>(
+      0,
+      (int sum, _ProjectWorkforce group) => sum + group.totalWorkerCount,
+    );
     final int workDayCount = workDayCountOfLogs(filtered);
     DateTime? firstWorkDay;
     DateTime? lastWorkDay;
@@ -8541,10 +8528,10 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
                   key: const Key('dashboard-summary-workers'),
                   icon: Icons.groups_rounded,
                   tone: const Color(0xFF2C7BE5),
-                  label: '총 인원',
-                  value: '${workers.length}',
+                  label: '총 투입인원',
+                  value: '$totalWorkers',
                   unit: '명',
-                  caption: '일지 기록 기준 · 오늘 출근 ${state.todayCheckInCount}명',
+                  caption: '일자별 인원 합계 · 오늘 출근 ${state.todayCheckInCount}명',
                 ),
               ),
               const SizedBox(width: 10),
@@ -9329,7 +9316,7 @@ class _MiniStatDivider extends StatelessWidget {
 }
 
 /// 대시보드 '일별 인원투입현황' 프로젝트 카드 —
-/// 위에 프로젝트명 · 상태 · 요약(일지/작업일수 · 총 인원)을 두고,
+/// 위에 프로젝트명 · 상태 · 요약(작업 일수 · 총 투입인원)을 두고,
 /// 아래에 그 프로젝트의 날짜별 투입 인원을 한 줄씩 보여 줍니다.
 class _DashboardProjectWorkforceCard extends StatelessWidget {
   const _DashboardProjectWorkforceCard({
@@ -9388,31 +9375,29 @@ class _DashboardProjectWorkforceCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 6),
-          // ── 요약 — 작업 일수 · 일지 수 · 총 인원 ─────────────────────
+          // ── 요약 — 작업 일수 · 총 투입인원 ──────────────────────────
           Padding(
             padding: const EdgeInsets.only(left: 34),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 2,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                Text(
-                  '일지 ${group.logCount}건 · 작업 ${group.workDayCount}일',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
+            child: Text.rich(
+              TextSpan(
+                children: <InlineSpan>[
+                  TextSpan(text: '작업 ${group.workDayCount}일 · '),
+                  TextSpan(
+                    text: '총 ${group.totalWorkerCount}명',
+                    style: TextStyle(
+                      color: theme.colorScheme.primary,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
-                ),
-                Text(
-                  '총 ${group.workerNames.length}명',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: theme.colorScheme.primary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
+                ],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
           const SizedBox(height: 9),
@@ -9438,7 +9423,8 @@ class _DashboardProjectWorkforceCard extends StatelessWidget {
 }
 
 /// 프로젝트 카드 안의 하루 투입 인원 한 줄 —
-/// `12월 2일 (수) [오늘] · 8명` (이름은 아래 한 줄로)
+/// `12월 2일 (수) [오늘]` … `8명` 날짜와 인원만 한 줄로 보여 줍니다.
+/// (누가 나왔는지는 줄을 누르면 열리는 일지 상세에서 보입니다)
 class _ProjectDayRow extends StatelessWidget {
   const _ProjectDayRow({
     super.key,
@@ -9458,13 +9444,6 @@ class _ProjectDayRow extends StatelessWidget {
     final ThemeData theme = Theme.of(context);
     final DailyWorkforce day = workforce;
 
-    final String detail = !day.hasLog
-        ? '일지 없음 · 배정 인원'
-        : <String>[
-            if (day.names.isNotEmpty) day.names.join(' · '),
-            if (day.logCount > 1) '일지 ${day.logCount}건',
-          ].join(' · ');
-
     return Column(
       children: <Widget>[
         if (showTopDivider)
@@ -9473,68 +9452,48 @@ class _ProjectDayRow extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(10),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 10),
+            child: Row(
               children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Icon(
-                      day.hasLog
-                          ? Icons.event_note_rounded
-                          : Icons.event_available_rounded,
-                      size: 14,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Row(
-                        children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              compactKoreanDate(day.day),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.2,
-                              ),
-                            ),
-                          ),
-                          if (isToday) ...<Widget>[
-                            const SizedBox(width: 6),
-                            const StatusPill(
-                              label: '오늘',
-                              color: kReflectedColor,
-                              icon: Icons.today_rounded,
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    _DayWorkerBadge(
-                      count: day.workerCount,
-                      isAssignedOnly: !day.hasLog,
-                    ),
-                  ],
+                Icon(
+                  day.hasLog
+                      ? Icons.event_note_rounded
+                      : Icons.event_available_rounded,
+                  size: 14,
+                  color: theme.colorScheme.primary,
                 ),
-                if (detail.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 3),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 20),
-                    child: Text(
-                      detail,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontSize: 11,
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Row(
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          compactKoreanDate(day.day),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
                       ),
-                    ),
+                      if (isToday) ...<Widget>[
+                        const SizedBox(width: 6),
+                        const StatusPill(
+                          label: '오늘',
+                          color: kReflectedColor,
+                          icon: Icons.today_rounded,
+                        ),
+                      ],
+                    ],
                   ),
-                ],
+                ),
+                const SizedBox(width: 8),
+                _DayWorkerBadge(
+                  count: day.workerCount,
+                  isAssignedOnly: !day.hasLog,
+                ),
               ],
             ),
           ),
@@ -10889,7 +10848,7 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
     }
 
     final int logCount = state.logCountForProject(project.id);
-    final int recentWorkerCount = state.workersOfProject(project.id).length;
+    final int totalWorkerCount = state.totalWorkersForProject(project.id);
     final List<String> assigned = project.assignedEmployeeNames;
     final double maxHeight = MediaQuery.sizeOf(context).height * 0.86;
 
@@ -10931,8 +10890,8 @@ class _ProjectDetailSheetState extends State<ProjectDetailSheet> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: _DetailMetric(
-                    label: '최근 투입 인력',
-                    value: '$recentWorkerCount명',
+                    label: '총 투입인원',
+                    value: '$totalWorkerCount명',
                     icon: Icons.groups_outlined,
                   ),
                 ),
