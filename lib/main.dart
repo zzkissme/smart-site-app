@@ -9391,24 +9391,21 @@ class _DashboardProjectWorkforceCard extends StatelessWidget {
           // ── 요약 — 작업 일수 · 일지 수 · 총 인원 ─────────────────────
           Padding(
             padding: const EdgeInsets.only(left: 34),
-            child: Row(
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 2,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '일지 ${group.logCount}건 · 작업 ${group.workDayCount}일',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                    ),
+                Text(
+                  '일지 ${group.logCount}건 · 작업 ${group.workDayCount}일',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(width: 6),
                 Text(
                   '총 ${group.workerNames.length}명',
-                  maxLines: 1,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.primary,
                     fontSize: 11,
