@@ -43,7 +43,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // ── 1) 시작 화면 — 이메일 · 비밀번호 로그인 + 데모 체험 ─────────────
-    expect(find.text('스마트 사이트'), findsOneWidget);
+    expect(find.text('오늘도 출근'), findsOneWidget);
     expect(find.text('이메일로 로그인'), findsOneWidget);
     expect(find.byKey(const Key('auth-login-password')), findsOneWidget);
     expect(find.byKey(const Key('demo-employee')), findsOneWidget);

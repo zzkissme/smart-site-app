@@ -1,11 +1,11 @@
 {
-    "name": "smart_site_app",
-    "short_name": "smart_site_app",
+    "name": "오늘도 출근",
+    "short_name": "오늘도 출근",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "description": "오늘도 출근 — 현장·인력 관리 앱",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

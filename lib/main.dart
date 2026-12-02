@@ -1,5 +1,5 @@
 // =============================================================================
-//  스마트 사이트 (Smart Site) — 현장 · 인력 관리 앱 UI
+//  오늘도 출근 (Smart Site) — 현장 · 인력 관리 앱 UI
 // =============================================================================
 //
 //  ▶ 실행 방법
@@ -248,7 +248,7 @@ class _SmartSiteAppState extends State<SmartSiteApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '스마트 사이트',
+      title: '오늘도 출근',
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(),
       home: AppScope(
@@ -3458,7 +3458,7 @@ class _RootShellState extends State<RootShell> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            const Text('스마트 사이트'),
+            const Text('오늘도 출근'),
             const SizedBox(height: 2),
             Text(
               '현장 · 인력 관리',
@@ -4840,7 +4840,7 @@ class _AuthScreenState extends State<AuthScreen> {
         ),
         const SizedBox(height: 14),
         const Text(
-          '스마트 사이트',
+          '오늘도 출근',
           textAlign: TextAlign.center,
           style: TextStyle(
             color: Colors.white,
