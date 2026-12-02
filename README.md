@@ -33,8 +33,8 @@ Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코�
   `flutter_bootstrap.js` 자체도 10분 캐시에 걸려 예전 엔트리포인트를 계속 가리키기 때문입니다.
   올리기 전에 `index.html` 의 `<script src="flutter_bootstrap.js">` 를
   `flutter_bootstrap.js?v=<커밋>` 로 바꾸면, 새 주소로 받으므로 바로 새 빌드가 열립니다.
-  (지금 배포본은 `?v=ec92c24` — 광고 배너를 탭 아래로 이동)
-    예) `sed -i 's|src="flutter_bootstrap.js"|src="flutter_bootstrap.js?v=ec92c24"|' index.html`
+  (지금 배포본은 `?v=406900e` — 앱·웹 이름을 '오늘도 출근' 으로 변경, 엔트리포인트 `main.406900e.dart.js`)
+    예) `sed -i 's|src="flutter_bootstrap.js"|src="flutter_bootstrap.js?v=406900e"|' index.html`
 
 ## 로컬 실행 방법
 
