@@ -6,6 +6,7 @@
 //
 // Firebase 없이 인메모리 모드로 실행합니다.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:smart_site_app/cloud_backend.dart';
@@ -152,6 +153,42 @@ void main() {
     expect(_codeFieldText(tester, 'auth-join-code'), 'SITE-1234');
     // 없는 코드이므로 안내만 뜨고, 입력칸은 그대로 남습니다.
     expect(find.text('등록되지 않은 업체 코드입니다'), findsOneWidget);
+  });
+
+  testWidgets('우리 업체 카드의 링크 버튼은 초대 링크를, 코드만 복사는 코드를 넣는다',
+      (WidgetTester tester) async {
+    _phoneSize(tester);
+
+    // 클립보드로 나간 값을 그대로 받아 봅니다.
+    String? copied;
+    final TestDefaultBinaryMessenger messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform,
+        (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map<Object?, Object?>)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() => messenger
+        .setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await tester.pumpWidget(const SmartSiteApp());
+    await tester.pumpAndSettle();
+
+    // 데모 사업자로 대시보드에 들어가면 맨 위에 `우리 업체` 카드가 있습니다.
+    await _tap(tester, find.byKey(const Key('demo-owner')));
+    expect(find.text('업체 코드'), findsWidgets);
+
+    await _tap(tester, find.byTooltip('초대 링크 복사'));
+    expect(copied, 'https://zzkissme.github.io/smart-site-app/?code=TEST-0000');
+    expect(
+      find.text('초대 링크가 복사되었습니다. 직원이 열면 업체 코드가 자동 입력돼요'),
+      findsOneWidget,
+    );
+
+    await _tap(tester, find.byKey(const Key('copy-company-code-only')));
+    expect(copied, 'TEST-0000');
   });
 
   testWidgets('초대 링크가 없으면 지금처럼 로그인 화면으로 열린다',
