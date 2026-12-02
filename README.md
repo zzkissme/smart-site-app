@@ -29,6 +29,12 @@ Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코�
   처럼 버전이 붙은 이름으로 함께 올리고 `flutter_bootstrap.js` 안의 `main.dart.js` 참조를 그 이름으로 바꿉니다.
   (2026-12-02 대시보드 배포 때 이렇게 올렸고, 같은 날 일지 수정 배포도 `main.17814d7.dart.js` 로 올렸습니다.
   다음 빌드에서는 다시 `main.dart.js` 로 재생성됩니다.)
+- **`index.html` 의 bootstrap 참조에도 빌드 버전을 붙입니다** (2026-12-02 광고 배너 배포부터).
+  `flutter_bootstrap.js` 자체도 10분 캐시에 걸려 예전 엔트리포인트를 계속 가리키기 때문입니다.
+  올리기 전에 `index.html` 의 `<script src="flutter_bootstrap.js">` 를
+  `flutter_bootstrap.js?v=<커밋>` 로 바꾸면, 새 주소로 받으므로 바로 새 빌드가 열립니다.
+  (지금 배포본은 `?v=528305a` — 광고 배너 자리)
+    예) `sed -i 's|src="flutter_bootstrap.js"|src="flutter_bootstrap.js?v=528305a"|' index.html`
 
 ## 로컬 실행 방법
 
