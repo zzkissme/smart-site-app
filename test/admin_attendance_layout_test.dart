@@ -63,12 +63,22 @@ void main() {
     await _openAttendanceTab(tester);
 
     expect(find.text('직원별 출근일수'), findsOneWidget);
-    expect(find.text('김민수'), findsOneWidget);
+    expect(tester.takeException(), isNull);
 
     // 지난달 뷰(출근일수가 채워진 달)도 확인
     await tester.tap(find.byTooltip('이전 달'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+
+    // 하단 광고 배너 자리(52dp + 여백)가 생겨 첫 화면에는 직원 세 명까지만 보입니다.
+    // 김민수 카드는 목록 아래쪽이라 스크롤해서 확인합니다. (배너가 있어도 목록은 그대로 스크롤됨)
+    await tester.dragUntilVisible(
+      find.text('김민수'),
+      find.byType(ListView).first,
+      const Offset(0, -120),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('김민수'), findsOneWidget);
 
     // 직원 카드 → 출근 날짜 바텀시트
     await tester.tap(find.text('김민수'));

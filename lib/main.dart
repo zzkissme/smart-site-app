@@ -13,7 +13,7 @@
 //    [3] 인메모리 상태 (AppState) + 상태 공급 (AppScope)
 //    [4] 공통 위젯 (AppCard, SectionHeader, StatusPill, PhotoThumb, KpiCard ...)
 //    [5] 날짜 · 시간 포맷 유틸
-//    [6] 로그인 · 회원가입 화면 + 앱 셸 (모드 전환 + 하단 NavigationBar)
+//    [6] 로그인 · 회원가입 화면 + 앱 셸 (모드 전환 + 하단 NavigationBar + 광고 배너 자리)
 //    [7] 직원 모드 1 — 출근 체크
 //    [8] 직원 모드 2 — 현장 일지
 //    [9] 관리자 모드 1 — 대시보드
@@ -53,6 +53,9 @@
 //      채우고, 아직 오지 않은 날짜는 등록할 수 없다고 안내합니다.
 //    - 현장 일지는 [현장 목록] → [일지 작성] 두 화면입니다. 목록에서 현장을
 //      누르면 그 현장의 일지 작성 화면으로 들어가고, 상단 뒤로가기로 돌아옵니다.
+//    - 화면 맨 아래 NavigationBar 바로 위에 광고 배너 자리(lib/ad_banner.dart 의 AdBannerSlot)가
+//      고정되어 있습니다. 광고 ID 는 그 파일의 AdConfig.current 한 곳에만 넣으면 되고,
+//      지금은 ID 가 없어 '광고 배너 영역' 미리보기가 자리를 지킵니다.
 //    - 로그인 · 가입은 업체(Company) 단위입니다. 사업자가 가입하면 업체 코드가
 //      발급되어 그 업체의 빈 공간이 열리고, 직원은 업체 코드를 넣어 같은 업체로
 //      들어옵니다. 데이터는 업체별로 나뉘어 있고, 지금 로그인한 업체의 것만 보입니다.
@@ -71,6 +74,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import 'ad_banner.dart';
 import 'cloud_backend.dart';
 import 'photo_codec.dart';
 
@@ -3540,47 +3544,56 @@ class _RootShellState extends State<RootShell> {
               label: const Text('프로젝트 생성'),
             )
           : null,
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _navIndex,
-        onDestinationSelected: (int index) {
-          setState(() {
-            if (_activeMode == AppMode.employee) {
-              _employeeTab = index;
-            } else {
-              _adminTab = index;
-            }
-          });
-        },
-        destinations: _activeMode == AppMode.employee
-            ? const <NavigationDestination>[
-                NavigationDestination(
-                  icon: Icon(Icons.fingerprint_outlined),
-                  selectedIcon: Icon(Icons.fingerprint),
-                  label: '출근 체크',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.edit_note_outlined),
-                  selectedIcon: Icon(Icons.edit_note),
-                  label: '현장 일지',
-                ),
-              ]
-            : const <NavigationDestination>[
-                NavigationDestination(
-                  icon: Icon(Icons.dashboard_outlined),
-                  selectedIcon: Icon(Icons.dashboard),
-                  label: '대시보드',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.how_to_reg_outlined),
-                  selectedIcon: Icon(Icons.how_to_reg),
-                  label: '직원 출근',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.apartment_outlined),
-                  selectedIcon: Icon(Icons.apartment),
-                  label: '프로젝트',
-                ),
-              ],
+      // 하단 광고 배너 자리(lib/ad_banner.dart)를 NavigationBar 바로 위에 고정합니다.
+      // 직원 모드 · 관리자 모드 어느 탭에서도 같은 자리를 지키고, 화면 내용
+      // (입력창 · 스크롤)은 배너 위쪽 영역에서만 그려져 가려지지 않습니다.
+      bottomNavigationBar: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const AdBannerSlot(),
+          NavigationBar(
+            selectedIndex: _navIndex,
+            onDestinationSelected: (int index) {
+              setState(() {
+                if (_activeMode == AppMode.employee) {
+                  _employeeTab = index;
+                } else {
+                  _adminTab = index;
+                }
+              });
+            },
+            destinations: _activeMode == AppMode.employee
+                ? const <NavigationDestination>[
+                    NavigationDestination(
+                      icon: Icon(Icons.fingerprint_outlined),
+                      selectedIcon: Icon(Icons.fingerprint),
+                      label: '출근 체크',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.edit_note_outlined),
+                      selectedIcon: Icon(Icons.edit_note),
+                      label: '현장 일지',
+                    ),
+                  ]
+                : const <NavigationDestination>[
+                    NavigationDestination(
+                      icon: Icon(Icons.dashboard_outlined),
+                      selectedIcon: Icon(Icons.dashboard),
+                      label: '대시보드',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.how_to_reg_outlined),
+                      selectedIcon: Icon(Icons.how_to_reg),
+                      label: '직원 출근',
+                    ),
+                    NavigationDestination(
+                      icon: Icon(Icons.apartment_outlined),
+                      selectedIcon: Icon(Icons.apartment),
+                      label: '프로젝트',
+                    ),
+                  ],
+          ),
+        ],
       ),
     );
   }
