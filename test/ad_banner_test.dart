@@ -1,6 +1,6 @@
 // 하단 광고 배너 자리(lib/ad_banner.dart) 테스트
 //
-// - 직원 모드 · 관리자 모드에서 AdBannerSlot 이 하단 NavigationBar 바로 위에 보이는지
+// - 직원 모드 · 관리자 모드에서 AdBannerSlot 이 하단 NavigationBar 바로 아래(화면 맨 밑)에 보이는지
 // - 360dp 휴대폰 폭에서도 오버플로 없이 그려지는지 (글자는 줄어들되 높이는 유지)
 // - 광고 ID 가 없을 때(미리보기) / 있을 때 / 직접 제휴 배너 / 미리보기 끔 의 동작 차이
 // - 로그인 · 가입 화면에는 배너를 넣지 않는지
@@ -50,7 +50,7 @@ void main() {
       expect(find.text(kPreviewCaption), findsNothing);
     });
 
-    testWidgets('직원 모드 — NavigationBar 바로 위에 보인다', (WidgetTester tester) async {
+    testWidgets('직원 모드 — NavigationBar 바로 아래(화면 맨 밑)에 보인다', (WidgetTester tester) async {
       await _setSize(tester, const Size(360, 800));
       await tester.pumpWidget(const SmartSiteApp());
       await tester.pumpAndSettle();
@@ -63,10 +63,11 @@ void main() {
       expect(find.text('AD'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      // 배너는 NavigationBar 위쪽에 붙어 있어야 합니다.
+      // 배너는 NavigationBar 아래(화면 맨 밑)에 붙어 있어야 합니다.
       final Rect banner = tester.getRect(find.byType(AdBannerSlot));
       final Rect navBar = tester.getRect(find.byType(NavigationBar));
-      expect(banner.bottom, lessThanOrEqualTo(navBar.top + 0.5));
+      expect(navBar.bottom, lessThanOrEqualTo(banner.top + 0.5));
+      expect(banner.bottom, closeTo(800, 0.5)); // 화면 맨 아래는 배너
       // 표준 모바일 배너 높이(52dp) + 위아래 여백 6dp 씩
       expect(banner.height, closeTo(kAdBannerHeight + 12, 1));
     });
@@ -98,8 +99,8 @@ void main() {
 
       final Rect banner = tester.getRect(find.byType(AdBannerSlot));
       final Rect navBar = tester.getRect(find.byType(NavigationBar));
-      expect(banner.bottom, lessThanOrEqualTo(navBar.top + 0.5));
-      expect(navBar.bottom, closeTo(640, 0.5)); // 화면 맨 아래는 그대로 네비게이션 바
+      expect(navBar.bottom, lessThanOrEqualTo(banner.top + 0.5));
+      expect(banner.bottom, closeTo(640, 0.5)); // 화면 맨 아래는 그대로 광고 배너
     });
 
     testWidgets('좁은 폭(320x568)에서도 높이를 지키고 오버플로가 없다', (WidgetTester tester) async {

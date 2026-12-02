@@ -3544,14 +3544,18 @@ class _RootShellState extends State<RootShell> {
               label: const Text('프로젝트 생성'),
             )
           : null,
-      // 하단 광고 배너 자리(lib/ad_banner.dart)를 NavigationBar 바로 위에 고정합니다.
+      // 하단 탭(NavigationBar) 아래, 화면 맨 밑에 광고 배너 자리(lib/ad_banner.dart)를 둡니다.
       // 직원 모드 · 관리자 모드 어느 탭에서도 같은 자리를 지키고, 화면 내용
-      // (입력창 · 스크롤)은 배너 위쪽 영역에서만 그려져 가려지지 않습니다.
+      // (입력창 · 스크롤)은 탭 위쪽 영역에서만 그려져 가려지지 않습니다.
+      // NavigationBar 는 아래 여백(홈 인디케이터)을 직접 잡지 않게 하고, 그 여백은
+      // 맨 아래 배너가 SafeArea 로 이어받아 아이폰 하단 홈 바와 겹치지 않게 합니다.
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const AdBannerSlot(),
-          NavigationBar(
+          MediaQuery.removePadding(
+            context: context,
+            removeBottom: true,
+            child: NavigationBar(
             selectedIndex: _navIndex,
             onDestinationSelected: (int index) {
               setState(() {
@@ -3592,6 +3596,11 @@ class _RootShellState extends State<RootShell> {
                       label: '프로젝트',
                     ),
                   ],
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: const AdBannerSlot(),
           ),
         ],
       ),

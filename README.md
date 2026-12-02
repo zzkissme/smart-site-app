@@ -110,7 +110,7 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 
 ## 화면 구성
 
-모든 화면의 **하단 NavigationBar 바로 위에 광고 배너 자리**(높이 52dp + 여백)가 고정되어 있습니다.
+모든 화면의 **하단 NavigationBar 바로 아래, 화면 맨 밑에 광고 배너 자리**(높이 52dp + 여백)가 고정되어 있습니다.
 자세한 설정 방법은 아래 `## 하단 광고 배너 자리` 를 보세요.
 
 | 모드 | 탭 | 내용 |
@@ -126,9 +126,10 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
 
 ## 하단 광고 배너 자리 (2026-12-02)
 
-화면 맨 아래 **하단 NavigationBar 바로 위**에 광고 배너 자리를 고정했습니다. 직원 모드 · 관리자 모드
+화면 맨 아래, **하단 NavigationBar 바로 아래(맨 밑)**에 광고 배너 자리를 고정했습니다. 직원 모드 · 관리자 모드
 어느 탭에서도 같은 자리를 지키고, 로그인 · 가입 화면에는 넣지 않았습니다. 화면 내용(입력창 · 목록)은
-배너 위쪽 영역에서만 그려지므로 배너가 내용을 가리지 않습니다. (`lib/ad_banner.dart`)
+탭 위쪽 영역에서만 그려지므로 배너가 내용을 가리지 않습니다. 배너는 `SafeArea` 로 아이폰 하단 홈 바
+여백을 이어받습니다. (`lib/ad_banner.dart`)
 
 - **지금 보이는 것** — 광고 ID 가 아직 비어 있어 `AD` 배지 + `광고 배너 영역 · 웹(AdSense) / 앱(AdMob) 연동 자리`
   미리보기가 나옵니다. 표준 모바일 배너(320x50) 느낌의 높이 52dp 이고, 폭이 좁으면 글자만 줄어들 뿐
@@ -151,7 +152,7 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
   `앱 AdMob 연동 지점`(`google_mobile_ads` 의 `BannerAd`) 주석 자리에 이어 붙이면 됩니다.
   AdSense 는 승인된 계정이 필요하고, AdMob 은 iOS/Android 폴더가 아직 없어
   `flutter create --platforms=ios,android` 로 플랫폼을 만든 뒤 붙일 수 있습니다.
-- 테스트: `test/ad_banner_test.dart` — 직원 모드 · 관리자 모드 노출, NavigationBar 바로 위 위치,
+- 테스트: `test/ad_banner_test.dart` — 직원 모드 · 관리자 모드 노출, NavigationBar 바로 아래 위치,
   320 · 360dp 오버플로 없음, 글자 확대(1.5배) 시에도 높이 유지, 광고 ID 설정 · 미설정 · 직접 배너 · 미리보기 끔 동작.
   (배너 자리 64dp 때문에 360x800 화면의 [직원 출근] 목록에서 네 번째 직원부터는 스크롤해야 보입니다 —
   `test/admin_attendance_layout_test.dart` 도 스크롤 후 확인하도록 함께 고쳤습니다)

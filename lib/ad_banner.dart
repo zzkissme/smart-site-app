@@ -3,7 +3,7 @@
 // =============================================================================
 //
 //  화면에서 광고가 들어갈 '자리'를 이 파일 하나로 관리합니다.
-//  앱 셸(RootShell) 의 하단 NavigationBar 바로 위에 붙어, 직원 모드 · 관리자 모드
+//  앱 셸(RootShell) 의 하단 NavigationBar 바로 아래(화면 맨 밑)에 붙어, 직원 모드 · 관리자 모드
 //  어느 탭에서도 같은 높이(52dp)로 보입니다. 로그인 · 가입 화면에는 넣지 않습니다.
 //
 //  ▶ 실제 광고를 붙일 때 ID 는 [AdConfig.current] 한 곳에만 넣으면 됩니다.
@@ -190,8 +190,8 @@ class AdConfig {
 
 /// 하단 고정 광고 배너 자리.
 ///
-/// [RootShell] 의 bottomNavigationBar 를 `Column(배너, NavigationBar)` 로 묶어
-/// 모든 탭 위에서 같은 자리를 지킵니다. (입력창 · 스크롤 내용은 가리지 않음)
+/// [RootShell] 의 bottomNavigationBar 를 `Column(NavigationBar, 배너)` 로 묶어
+/// 모든 탭에서 같은 자리(화면 맨 밑)를 지킵니다. (입력창 · 스크롤 내용은 가리지 않음)
 class AdBannerSlot extends StatelessWidget {
   const AdBannerSlot({
     super.key,
