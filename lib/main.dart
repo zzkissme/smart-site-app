@@ -2430,6 +2430,142 @@ class AppState extends ChangeNotifier {
     return log;
   }
 
+  /// 현장 일지 수정 — 기존 일지의 id · 작성자 · 작성 시각은 그대로 두고
+  /// 날짜 · 투입 인원 · 자재 · 사진 · 작업 내용을 새 값으로 바꿉니다.
+  ///
+  /// · Firestore: 새로 첨부한 사진만 `daily_logs/{logId}/photos/{photoId}` 에 올리고,
+  ///   화면에서 뺀 사진의 사진 문서는 지웁니다. (일지 문서는 메타데이터만 덮어씀)
+  /// · 사진 업로드가 실패하면 원래 일지는 그대로 두고 [CloudException] 을 던집니다.
+  /// · 로컬 목록은 [upsertSiteLog] 로 같은 id 자리를 바꾸므로 건수는 늘지 않습니다.
+  Future<SiteLog> updateSiteLogWithPhotoUpload({
+    required SiteLog existing,
+    required DateTime date,
+    required int workerCount,
+    required List<String> workerNames,
+    required List<MaterialUsage> materials,
+    required List<SitePhoto> photos,
+    required String memo,
+    void Function(double fraction)? onUploadProgress,
+  }) async {
+    final String logId = existing.id;
+    final List<SitePhoto> resolvedPhotos = List<SitePhoto>.from(photos);
+    final SiteLog updated = SiteLog(
+      id: logId,
+      projectId: existing.projectId,
+      date: date,
+      // 작성자 · 작성 시각은 처음 쓴 사람과 시각을 그대로 남깁니다.
+      author: existing.author,
+      workerCount: workerCount,
+      workerNames: List<String>.unmodifiable(workerNames),
+      materials: List<MaterialUsage>.unmodifiable(materials),
+      photos: List<SitePhoto>.unmodifiable(resolvedPhotos),
+      memo: memo,
+      createdAt: existing.createdAt,
+    );
+
+    if (isCloudSession) {
+      final String companyId = _currentAccount!.companyId;
+      final Set<String> keptIds = <String>{
+        for (final SitePhoto photo in resolvedPhotos) photo.id,
+      };
+      final Set<String> previousIds = <String>{
+        for (final SitePhoto photo in existing.photos) photo.id,
+      };
+
+      // 수정 화면에서 새로 고른 사진(기존 사진 id 가 아닌 것)만 업로드합니다.
+      final List<CloudPhotoUpload> uploads = <CloudPhotoUpload>[
+        for (int i = 0; i < resolvedPhotos.length; i++)
+          if (resolvedPhotos[i].bytes != null &&
+              !previousIds.contains(resolvedPhotos[i].id))
+            CloudPhotoUpload(
+              id: resolvedPhotos[i].id,
+              label: resolvedPhotos[i].caption,
+              order: i,
+              bytes: resolvedPhotos[i].bytes!,
+            ),
+      ];
+
+      if (uploads.isNotEmpty) {
+        await _cloud!.saveDailyLogWithPhotos(
+          companyId: companyId,
+          logId: logId,
+          data: siteLogDocumentData(updated),
+          photos: uploads,
+          onProgress: (int uploadedCount, double currentFileFraction) {
+            if (onUploadProgress == null) return;
+            final double total = uploads.length.toDouble();
+            final double fraction =
+                (uploadedCount + currentFileFraction) / total;
+            onUploadProgress(fraction.clamp(0, 1).toDouble());
+          },
+        );
+      } else {
+        try {
+          await _cloud!.saveDailyLog(
+            companyId: companyId,
+            logId: logId,
+            data: siteLogDocumentData(updated),
+          );
+        } catch (error) {
+          throw CloudException(
+            'daily-log-save-failed',
+            friendlyFirestoreError(error),
+          );
+        }
+      }
+
+      // 화면에서 뺀 사진의 문서는 일지 저장이 끝난 뒤에 지웁니다.
+      // (먼저 지우면 일지 저장이 실패했을 때 사진만 잃을 수 있습니다)
+      final List<String> removedIds =
+          previousIds.difference(keptIds).toList(growable: false);
+      if (removedIds.isNotEmpty) {
+        try {
+          await _cloud.deleteLogPhotosByIds(
+            companyId: companyId,
+            logId: logId,
+            photoIds: removedIds,
+          );
+        } catch (error) {
+          // 사진 문서 정리가 실패해도 일지 수정 자체는 이미 저장됐습니다.
+          debugPrint('일지 사진 정리 실패: $error');
+        }
+      }
+
+      _logPhotoCache[logId] = List<SitePhoto>.from(resolvedPhotos);
+    }
+
+    upsertSiteLog(logs, updated);
+    notifyListeners();
+    return updated;
+  }
+
+  /// 현장 일지 삭제 — Firestore 일지 문서와 그 아래 사진(`photos`) 문서를 지웁니다.
+  ///
+  /// 실수로 지우지 않도록 화면에서 확인 대화상자를 거친 뒤 호출합니다.
+  /// 삭제가 끝나면 목록에서 빼고 알립니다 — 현장 카드의 `일지 N건`, 대시보드
+  /// 합계(총 투입인원 · 작업 일수 · 자재 · 사진)도 같은 목록에서 계산되므로 함께 줄어듭니다.
+  Future<void> deleteSiteLog(String logId) async {
+    final int index = logs.indexWhere((SiteLog log) => log.id == logId);
+    if (index < 0) return;
+
+    if (isCloudSession) {
+      final String companyId = _currentAccount!.companyId;
+      try {
+        await _cloud!.deleteDailyLog(companyId: companyId, logId: logId);
+      } catch (error) {
+        if (error is CloudException) rethrow;
+        throw CloudException(
+          'daily-log-delete-failed',
+          friendlyFirestoreError(error),
+        );
+      }
+    }
+
+    logs.removeWhere((SiteLog log) => log.id == logId);
+    _logPhotoCache.remove(logId);
+    notifyListeners();
+  }
+
   /// 새 프로젝트 추가
   Project addProject({
     required String name,
@@ -7547,16 +7683,87 @@ void upsertSiteLog(List<SiteLog> logs, SiteLog log) {
   }
 }
 
+/// 일지 삭제 확인 대화상자 — 실수로 누르지 않도록 한 번 더 물어봅니다.
+/// '삭제' 를 고르면 true, '취소' 나 바깥을 누르면 false 입니다.
+Future<bool> confirmSiteLogDelete(
+  BuildContext context,
+  SiteLog log, {
+  String? projectName,
+}) async {
+  final ThemeData theme = Theme.of(context);
+  final int photoCount = log.photos.length;
+  final String heading = (projectName == null || projectName.isEmpty)
+      ? formatKoreanDate(log.date)
+      : '$projectName · ${formatKoreanDate(log.date)}';
+
+  final bool? confirmed = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      title: const Text('이 일지를 삭제할까요?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            heading,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '작성 ${log.author} · 인원 ${log.workerCount}명',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            photoCount > 0
+                ? '현장 사진 $photoCount장도 함께 지워지고, 삭제한 일지는 되돌릴 수 없습니다.'
+                : '삭제한 일지는 되돌릴 수 없습니다.',
+            style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          key: const Key('site-log-delete-cancel'),
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          key: const Key('site-log-delete-confirm'),
+          style: FilledButton.styleFrom(
+            backgroundColor: theme.colorScheme.error,
+            foregroundColor: theme.colorScheme.onError,
+          ),
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('삭제'),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 class SiteLogEntryScreen extends StatefulWidget {
   const SiteLogEntryScreen({
     super.key,
     required this.state,
     required this.projectId,
+    this.existingLog,
   });
 
   /// AppScope 는 Navigator 위쪽에 있으므로, 목록에서 받은 상태를 그대로 넘겨받습니다.
   final AppState state;
   final String projectId;
+
+  /// 수정할 기존 일지 — null 이면 새 일지 작성 화면입니다.
+  final SiteLog? existingLog;
+
+  /// 기존 일지를 고치고 있는지
+  bool get isEditing => existingLog != null;
 
   @override
   State<SiteLogEntryScreen> createState() => _SiteLogEntryScreenState();
@@ -7593,6 +7800,22 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
   @override
   void initState() {
     super.initState();
+    final SiteLog? editing = widget.existingLog;
+    if (editing != null) {
+      // 수정 — 기존 일지 값을 그대로 불러와 채웁니다.
+      _date = dayOf(editing.date);
+      _workerCount = editing.workerCount < 1 ? 1 : editing.workerCount;
+      _workerNames.addAll(editing.workerNames);
+      _materials.addAll(editing.materials);
+      _photos.addAll(editing.photos);
+      _photoSeed = editing.photos.length;
+      _memoController.text = editing.memo;
+      // 이름만 있고 인원수가 모자란 예전 일지도 이름 수에 맞춰 보여 줍니다.
+      if (_workerCount < _workerNames.length) {
+        _workerCount = _workerNames.length;
+      }
+      return;
+    }
     // 들어온 현장의 배정 인원을 투입 인원 기본값으로 채웁니다.
     _applyAssignedWorkers(widget.state.projectById(widget.projectId));
   }
@@ -7775,13 +7998,38 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
     }
 
     final bool willUpload = state.isCloudSession &&
-        _photos.any((SitePhoto p) => p.bytes != null);
+        _photos.any((SitePhoto p) =>
+            p.bytes != null &&
+            !(widget.existingLog?.photos ?? const <SitePhoto>[])
+                .any((SitePhoto old) => old.id == p.id));
     setState(() {
       _saving = true;
       _uploadProgress = willUpload ? 0 : null;
     });
 
     try {
+      final SiteLog? editing = widget.existingLog;
+      if (editing != null) {
+        // 수정 — 같은 일지 id 의 내용을 바꾸고 목록으로 돌아갑니다.
+        await state.updateSiteLogWithPhotoUpload(
+          existing: editing,
+          date: _date,
+          workerCount: _workerCount,
+          workerNames: List<String>.from(_workerNames),
+          materials: List<MaterialUsage>.from(_materials),
+          photos: List<SitePhoto>.from(_photos),
+          memo: _memoController.text.trim(),
+          onUploadProgress: (double fraction) {
+            if (!mounted) return;
+            setState(() => _uploadProgress = fraction);
+          },
+        );
+        if (!mounted) return;
+        _showSnack('일지를 수정했습니다. 관리자 모드 대시보드에도 바로 반영됐어요.');
+        Navigator.of(context).maybePop();
+        return;
+      }
+
       await state.addSiteLogWithPhotoUpload(
         projectId: project.id,
         date: _date,
@@ -7863,7 +8111,7 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  '현장 일지 작성',
+                  widget.isEditing ? '현장 일지 수정' : '현장 일지 작성',
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w500,
@@ -8338,6 +8586,7 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
               ),
               const SizedBox(height: 12),
               TextField(
+                key: const Key('site-log-memo'),
                 controller: _memoController,
                 maxLines: 4,
                 decoration: const InputDecoration(
@@ -8359,8 +8608,17 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                   height: 18,
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
-              : const Icon(Icons.save_rounded, size: 20),
-          label: Text(_saving ? '저장 중…' : '일지 저장'),
+              : Icon(
+                  widget.isEditing
+                      ? Icons.edit_note_rounded
+                      : Icons.save_rounded,
+                  size: 20,
+                ),
+          label: Text(
+            _saving
+                ? '저장 중…'
+                : (widget.isEditing ? '수정 저장' : '일지 저장'),
+          ),
           style: FilledButton.styleFrom(
             minimumSize: const Size.fromHeight(54),
             shape: RoundedRectangleBorder(
@@ -8411,6 +8669,39 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
         ..._buildRecentLogs(context, state),
       ],
     );
+  }
+
+  /// 기존 일지 수정 — 같은 현장의 일지 작성 화면을 '수정' 모드로 엽니다.
+  Future<void> _openEditLog(SiteLog log) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext routeContext) => SiteLogEntryScreen(
+          state: widget.state,
+          projectId: log.projectId,
+          existingLog: log,
+        ),
+      ),
+    );
+  }
+
+  /// 기존 일지 삭제 — 확인 대화상자를 거쳐 지웁니다.
+  Future<void> _deleteLog(SiteLog log) async {
+    final String projectName =
+        widget.state.projectById(log.projectId)?.name ?? '현장';
+    final bool confirmed =
+        await confirmSiteLogDelete(context, log, projectName: projectName);
+    if (!confirmed || !mounted) return;
+    try {
+      await widget.state.deleteSiteLog(log.id);
+      if (!mounted) return;
+      _showSnack('일지를 삭제했습니다.');
+    } on CloudException catch (error) {
+      if (!mounted) return;
+      _showSnack(error.message);
+    } catch (error) {
+      if (!mounted) return;
+      _showSnack('일지 삭제 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.');
+    }
   }
 
   List<Widget> _buildRecentLogs(BuildContext context, AppState state) {
@@ -8488,6 +8779,27 @@ class _SiteLogEntryScreenState extends State<SiteLogEntryScreen> {
                         ),
                       ],
                     ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                IconButton(
+                  key: Key('site-log-edit-${log.id}'),
+                  onPressed: _saving ? null : () => _openEditLog(log),
+                  icon: const Icon(Icons.edit_outlined, size: 19),
+                  tooltip: '일지 수정',
+                  visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(
+                    foregroundColor: theme.colorScheme.primary,
+                  ),
+                ),
+                IconButton(
+                  key: Key('site-log-delete-${log.id}'),
+                  onPressed: _saving ? null : () => _deleteLog(log),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 19),
+                  tooltip: '일지 삭제',
+                  visualDensity: VisualDensity.compact,
+                  style: IconButton.styleFrom(
+                    foregroundColor: theme.colorScheme.error,
                   ),
                 ),
               ],
@@ -9314,6 +9626,19 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
     );
   }
 
+  /// 대시보드 일지 상세에서 '수정' — 그 현장의 일지 작성 화면을 수정 모드로 엽니다.
+  void _openLogEdit(BuildContext context, AppState state, SiteLog log) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext routeContext) => SiteLogEntryScreen(
+          state: state,
+          projectId: log.projectId,
+          existingLog: log,
+        ),
+      ),
+    );
+  }
+
   void _showLogDetail(BuildContext context, AppState state, SiteLog log) {
     final Project? project = state.projectById(log.projectId);
 
@@ -9498,6 +9823,80 @@ class _AdminDashboardTabState extends State<AdminDashboardTab> {
                   ),
                   const SizedBox(height: 18),
                 ],
+
+                // 일지 수정 · 삭제 — 잘못 쓴 일지를 여기서 바로 고치거나 지웁니다.
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('log-detail-edit'),
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          _openLogEdit(context, state, log);
+                        },
+                        icon: const Icon(Icons.edit_outlined, size: 18),
+                        label: const Text('일지 수정'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          side: BorderSide(
+                            color: theme.colorScheme.outlineVariant,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('log-detail-delete'),
+                        onPressed: () async {
+                          final bool confirmed = await confirmSiteLogDelete(
+                            sheetContext,
+                            log,
+                            projectName: project?.name,
+                          );
+                          if (!confirmed) return;
+                          final ScaffoldMessengerState messenger =
+                              ScaffoldMessenger.of(context);
+                          try {
+                            await state.deleteSiteLog(log.id);
+                            if (!sheetContext.mounted) return;
+                            Navigator.of(sheetContext).pop();
+                            messenger.showSnackBar(
+                              const SnackBar(content: Text('일지를 삭제했습니다.')),
+                            );
+                          } on CloudException catch (error) {
+                            messenger.showSnackBar(
+                              SnackBar(content: Text(error.message)),
+                            );
+                          } catch (error) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content:
+                                    Text('일지 삭제 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                        label: const Text('일지 삭제'),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          foregroundColor: theme.colorScheme.error,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          side: BorderSide(
+                            color: theme.colorScheme.error.withAlpha(90),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
 
                 SizedBox(
                   width: double.infinity,

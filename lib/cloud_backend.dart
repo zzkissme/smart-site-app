@@ -1013,6 +1013,38 @@ class CloudBackend implements GoogleAuthClient {
     }
   }
 
+  /// 일지에서 뺀 사진 몇 장의 문서만 지웁니다. (일지 수정)
+  Future<void> deleteLogPhotosByIds({
+    required String companyId,
+    required String logId,
+    required List<String> photoIds,
+  }) async {
+    final CollectionReference<Map<String, dynamic>> photosRef = _db
+        .collection('companies')
+        .doc(companyId)
+        .collection('daily_logs')
+        .doc(logId)
+        .collection('photos');
+    for (final String photoId in photoIds) {
+      await photosRef.doc(photoId).delete();
+    }
+  }
+
+  /// 현장 일지 한 건을 지웁니다 — 사진(`photos`) 문서를 먼저 지우고 일지 문서를 지웁니다.
+  /// (일지 문서만 지우면 서브컬렉션 사진이 남아 용량을 차지합니다)
+  Future<void> deleteDailyLog({
+    required String companyId,
+    required String logId,
+  }) async {
+    await deleteLogPhotos(companyId: companyId, logId: logId);
+    await _db
+        .collection('companies')
+        .doc(companyId)
+        .collection('daily_logs')
+        .doc(logId)
+        .delete();
+  }
+
   CloudException _photoCloudException(Object error) {
     if (error is CloudException) return error;
     return CloudException('photo-save-failed', friendlyPhotoError(error));
