@@ -33,8 +33,8 @@ Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코�
   `flutter_bootstrap.js` 자체도 10분 캐시에 걸려 예전 엔트리포인트를 계속 가리키기 때문입니다.
   올리기 전에 `index.html` 의 `<script src="flutter_bootstrap.js">` 를
   `flutter_bootstrap.js?v=<커밋>` 로 바꾸면, 새 주소로 받으므로 바로 새 빌드가 열립니다.
-  (지금 배포본은 `?v=4becaf6` — 데모 개인정보 제거 · 업체 '테스트기업', 엔트리포인트 `main.4becaf6.dart.js`)
-    예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=4becaf6"|' index.html`
+  (지금 배포본은 `?v=51735a9` — 현장 일지 중복 표시 수정, 엔트리포인트 `main.51735a9.dart.js`)
+    예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=51735a9"|' index.html`
 
 ## 로컬 실행 방법
 
@@ -307,6 +307,42 @@ cp /tmp/main.dart.keep lib/main.dart && cp /tmp/pubspec.yaml.keep pubspec.yaml
     `html, body` 에 `touch-action: manipulation`(두 번 탭 확대 대기 제거) · `-webkit-text-size-adjust: 100%` ·
     `overscroll-behavior: none`(당겨서 새로고침 방지)을 넣었습니다. 로그인 · 관리자 화면 · 일지 작성의
     모든 `TextField` 에 함께 적용되는 공용 수정입니다. (`viewport-fit=cover` 는 SafeArea 배치를 바꾸지 않으려고 넣지 않았습니다)
+
+## 현장 일지 중복 표시 수정 (2026-12-04)
+
+제보: "일지 저장을 하면 두개가 저장되" — 일지 한 건을 저장하면 같은 일지가 목록에 **두 줄**로 보였습니다.
+
+- **원인은 Firestore 문서가 두 건 생기는 것이 아니라, 같은 일지를 두 번 그리는 것이었습니다.**
+  일지 저장 버튼은 하나이고 연타 방지(`_saving`)도 있어 문서는 1건만 생깁니다(id 도 마이크로초 단위).
+  그런데 저장 코드가 Firestore 쓰기를 **await 한 뒤** `logs.add(log)` 로 목록에 붙였고,
+  `daily_logs` 실시간 구독은 쓰기가 기기에 적용되는 즉시(수십 ms) 그 일지를 이미 목록에 넣어 둡니다.
+  `set()` 의 Future 는 서버 응답 뒤(수백 ms)에 끝나므로 그 사이에 같은 id 가 한 번 더 들어갔습니다.
+  서버 확인 뒤에는 문서 내용이 그대로라 구독이 다시 불리지 않아(기본 `includeMetadataChanges: false`)
+  다음 변경 전까지 두 줄이 남았고, 현장 카드의 `일지 N건`·대시보드 건수도 그만큼 부풀었습니다.
+  (출근 체크는 로컬 추가가 쓰기보다 먼저라 이 문제가 없었습니다 — 일지만 순서가 반대였습니다)
+- **수정**: `upsertSiteLog(logs, log)` — 같은 id 면 그 자리를 새 내용으로 바꾸고, 없으면 뒤에 붙입니다.
+  일지 저장 두 경로(`addSiteLog`·`addSiteLogWithPhotoUpload`)가 이 함수를 쓰고, 구독 쪽
+  `_applyCloudLogs` 에도 같은 id 행을 건너뛰는 방어 코드를 넣었습니다.
+- **테스트**: `test/site_log_duplicate_save_test.dart` — 구독이 먼저 넣은 경우 · 저장 코드가 먼저 넣은 경우 ·
+  같은 id 교체, 저장 버튼 연타 시 1건, 최근 일지 목록에 한 줄.
+
+## 현장 일지 중복 표시 수정 (2026-12-04)
+
+제보: "일지 저장을 하면 두개가 저장되" — 일지 한 건을 저장하면 같은 일지가 목록에 **두 줄**로 보였습니다.
+
+- **원인은 Firestore 문서가 두 건 생기는 것이 아니라, 같은 일지를 두 번 그리는 것이었습니다.**
+  일지 저장 버튼은 하나이고 연타 방지(`_saving`)도 있어 문서는 1건만 생깁니다(id 도 마이크로초 단위).
+  그런데 저장 코드가 Firestore 쓰기를 **await 한 뒤** `logs.add(log)` 로 목록에 붙였고,
+  `daily_logs` 실시간 구독은 쓰기가 기기에 적용되는 즉시(수십 ms) 그 일지를 이미 목록에 넣어 둡니다.
+  `set()` 의 Future 는 서버 응답 뒤(수백 ms)에 끝나므로 그 사이에 같은 id 가 한 번 더 들어갔습니다.
+  서버 확인 뒤에는 문서 내용이 그대로라 구독이 다시 불리지 않아(기본 `includeMetadataChanges: false`)
+  다음 변경 전까지 두 줄이 남았고, 현장 카드의 `일지 N건`·대시보드 건수도 그만큼 부풀었습니다.
+  (출근 체크는 로컬 추가가 쓰기보다 먼저라 이 문제가 없었습니다 — 일지만 순서가 반대였습니다)
+- **수정**: `upsertSiteLog(logs, log)` — 같은 id 면 그 자리를 새 내용으로 바꾸고, 없으면 뒤에 붙입니다.
+  일지 저장 두 경로(`addSiteLog`·`addSiteLogWithPhotoUpload`)가 이 함수를 쓰고, 구독 쪽
+  `_applyCloudLogs` 에도 같은 id 행을 건너뛰는 방어 코드를 넣었습니다.
+- **테스트**: `test/site_log_duplicate_save_test.dart` — 구독이 먼저 넣은 경우 · 저장 코드가 먼저 넣은 경우 ·
+  같은 id 교체, 저장 버튼 연타 시 1건, 최근 일지 목록에 한 줄.
 
 ## Firebase 연동 (2026-12-01)
 
