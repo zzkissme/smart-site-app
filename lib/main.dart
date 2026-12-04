@@ -1746,9 +1746,12 @@ class AppState extends ChangeNotifier {
   void _applyCloudLogs(List<Map<String, dynamic>> rows) {
     final List<SiteLog> list = <SiteLog>[];
     final List<String> needPhotos = <String>[];
+    // 같은 id 가 두 번 들어오면(구독 중복 등) 뒤엣것을 건너뛰어 한 줄만 남깁니다.
+    final Set<String> seenIds = <String>{};
     for (final Map<String, dynamic> row in rows) {
       final String id = (row['id'] as String?) ?? '';
       if (id.isEmpty) continue;
+      if (!seenIds.add(id)) continue;
       final DateTime? date = cloudDateTime(row['date']);
       if (date == null) continue;
 
@@ -2331,7 +2334,7 @@ class AppState extends ChangeNotifier {
       memo: memo,
       createdAt: DateTime.now(),
     );
-    logs.add(log);
+    upsertSiteLog(logs, log);
     _pushSiteLog(log);
     notifyListeners();
     return log;
@@ -2420,7 +2423,9 @@ class AppState extends ChangeNotifier {
       _logPhotoCache[logId] = List<SitePhoto>.from(resolvedPhotos);
     }
 
-    logs.add(log);
+    // 실시간 구독이 이미 같은 일지를 넣어 두었어도 한 줄만 남도록 id 로 맞춥니다.
+    // (예전에는 logs.add 라서 저장할 때마다 목록에 두 줄로 보였습니다)
+    upsertSiteLog(logs, log);
     notifyListeners();
     return log;
   }
@@ -7522,6 +7527,24 @@ int workerCountAfterToggle({
   if (next < namedCount) next = namedCount;
   if (next < 1) next = 1;
   return next;
+}
+
+/// 일지를 목록에 넣습니다 — 같은 id 가 이미 있으면 그 자리를 새 내용으로 바꾸고,
+/// 없으면 맨 뒤에 붙입니다.
+///
+/// 일지 저장은 Firestore 쓰기를 **기다린 뒤에** 목록을 맞춥니다. 그런데 실시간
+/// 구독(daily_logs snapshots)은 쓰기가 기기에 적용되는 즉시(수십 ms) 그 일지를
+/// 이미 목록에 넣어 두고, `set()` 의 Future 는 서버 응답 뒤(수백 ms)에 끝납니다.
+/// 그래서 예전처럼 `logs.add(log)` 로 붙이면 **같은 일지가 두 줄**로 보였습니다
+/// (서버가 확인해도 문서 내용이 그대로라 구독이 다시 불리지 않아, 다음 변경 전까지
+/// 두 줄이 남았습니다). id 로 맞추면 어느 쪽이 먼저 와도 한 줄만 남습니다.
+void upsertSiteLog(List<SiteLog> logs, SiteLog log) {
+  final int index = logs.indexWhere((SiteLog item) => item.id == log.id);
+  if (index >= 0) {
+    logs[index] = log;
+  } else {
+    logs.add(log);
+  }
 }
 
 class SiteLogEntryScreen extends StatefulWidget {
