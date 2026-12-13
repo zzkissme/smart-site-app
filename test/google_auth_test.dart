@@ -308,28 +308,19 @@ void main() {
       expect(state.pendingGoogleUser, isNull);
     });
 
-    test('팝업 차단 · 취소 코드를 구분한다', () {
-      expect(isGooglePopupBlocked('popup-blocked'), isTrue);
-      expect(isGooglePopupBlocked('operation-not-supported-in-this-environment'),
-          isTrue);
-      expect(isGooglePopupBlocked('popup-closed-by-user'), isFalse);
-
-      expect(isGooglePopupCancelled('popup-closed-by-user'), isTrue);
-      expect(isGooglePopupCancelled('cancelled-popup-request'), isTrue);
-      expect(isGooglePopupCancelled('web-context-cancelled'), isTrue);
-      expect(isGooglePopupCancelled('popup-blocked'), isFalse);
+    test('업체 코드 표기를 서버 형식으로 바꾼다', () {
+      expect(CloudBackend.companyCodeCandidates('site1234'), <String>['SITE-1234']);
+      expect(CloudBackend.companyCodeCandidates(' SITE-1234 '), <String>['SITE-1234']);
+      expect(CloudBackend.companyCodeCandidates('abc'), <String>['ABC']);
+      expect(CloudBackend.companyCodeCandidates('   '), isEmpty);
     });
 
-    test('Google 로그인 오류는 한국어 안내로 바뀐다', () {
-      expect(friendlyAuthError('account-exists-with-different-credential'),
-          contains('이메일로 로그인'));
-      expect(friendlyAuthError('popup-blocked'), contains('팝업'));
+    test('로그인 오류는 한국어 안내로 바뀐다', () {
+      expect(friendlyAuthError('invalid-credential'), contains('비밀번호'));
+      expect(friendlyAuthError('unauthorized'), contains('다시 로그인'));
+      expect(friendlyAuthError('google-not-configured'), contains('Google 로그인'));
       expect(friendlyAuthError('google-sign-in-failed'), contains('Google 로그인'));
-      expect(friendlyAuthError('unauthorized-domain'), contains('승인된 도메인'));
-    });
-
-    test('Firebase 사용자가 없으면 GoogleAuthUser 도 없다', () {
-      expect(googleAuthUserFrom(null), isNull);
+      expect(friendlyAuthError('oauth-state-mismatch'), contains('다시 시도'));
     });
 
     test('Google 이름이 비어 있으면 이메일 앞부분을 이름 기본값으로 쓴다', () {

@@ -5,12 +5,37 @@
 > 설치 없이 브라우저에서 실제로 눌러볼 수 있습니다. 첫 화면에서 **데모 업체(TEST-0000)로 바로 둘러보기**
 > (김민수 직원 / 김대표 관리자)를 누르거나, **사업자로 가입해 업체 코드를 발급**받고 그 코드로
 > **직원 가입**까지 해 볼 수 있습니다. 출근 체크, 현장 일지 작성, 프로젝트 인원 배정도 그대로 테스트해 보세요.
-> 실제 계정으로 가입한 자료는 **Firebase(Firestore)에 저장되므로 새로고침해도 그대로 남습니다.**
+> 실제 계정으로 가입한 자료는 **집 NAS 의 PocketBase(https://sachun.i234.me)에 저장되므로 새로고침해도 그대로 남습니다.**
 > (데모 체험 `김민수 · 직원` / `김대표 · 관리자` 는 예전처럼 메모리 더미데이터로만 동작합니다)
 
-Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI에 **Firebase Auth(이메일 · 비밀번호 로그인)와
-Cloud Firestore(실시간 동기화)** 를 붙였습니다. Firebase 관련 코드는 `lib/cloud_backend.dart`,
-프로젝트 설정은 `lib/firebase_options.dart` 에 있습니다.
+Flutter 한 파일(`lib/main.dart`)로 만든 직원/관리자 모드 UI에 **PocketBase(이메일 · 비밀번호 로그인,
+Google OAuth2, 실시간 SSE 동기화, 파일 사진 저장)** 를 붙였습니다. 서버 관련 코드는
+`lib/cloud_backend.dart` 한 파일에만 있습니다.
+
+## 백엔드: PocketBase (2026-12-13 전환)
+
+Firebase(프로젝트 `smart-site-app-5aae6`)에서 집 NAS 의 PocketBase `https://sachun.i234.me`
+(PocketBase v0.43.1 · Docker)로 옮겼습니다.
+
+| 컬렉션 | 종류 | 용도 | 접근 규칙 요약 |
+| --- | --- | --- | --- |
+| `users` | auth | 계정(email · name · role · companyId · jobTitle · hasAdminAccess) | 같은 업체 구성원만 목록/조회, 본인 문서 수정, 사업자는 같은 업체 직원의 `hasAdminAccess` 수정 |
+| `companies` | base | 업체(name · code · ownerName · ownerUid · businessNumber) | 사업자 본인 또는 같은 업체 구성원만, 목록 조회는 막음 |
+| `company_codes` | base | 업체 코드 색인(공개 읽기 · 이름만) | 조회는 공개, 목록은 막음 |
+| `projects` · `attendance` · `daily_logs` | base | 현장 · 출근 · 현장 일지 | 같은 `companyId` 소속 로그인 사용자만 |
+| `daily_logs.photoFiles` | 파일 필드 | 현장 사진 실제 이미지 | 장당 20MB · 최대 20장 (image/jpeg · png · webp · gif) |
+
+- 로그인: 이메일 · 비밀번호 + **Google OAuth2**(PocketBase `users` 컬렉션에 Google 공급자 등록,
+  Google Cloud OAuth 클라이언트의 승인된 리디렉션 URI `https://sachun.i234.me/api/oauth2-redirect`).
+  웹 앱은 로그인 화면에서 Google 로 넘어갔다가 `?code=...&state=...` 로 돌아오며, 돌아온 주소는
+  바로 정리되어 초대 링크(`?code=SITE-0000`)와 섞이지 않습니다.
+- 실시간: `/api/realtime`(SSE) 구독 → 바뀐 컬렉션을 다시 읽어 화면에 반영합니다.
+- 사진: base64 문서 대신 실제 파일로 올리고, 일지 문서에는 설명(photos JSON)만 둡니다.
+- 이전 결과(2026-12-13): companies 1 · company_codes 1 · users 2 · projects 1 · attendance 2 ·
+  daily_logs 2 · 사진 0건을 **원래 문서 id 그대로** 옮겼습니다.
+- 남은 일: 기존 이메일/비밀번호 계정 2개(사업자 1 · 직원 1)는 Firebase 비밀번호 해시를
+  꺼낼 수 없어 PocketBase 에 비밀번호가 없습니다. 관리자 화면에서 새 비밀번호를 정하거나
+  메일 재설정(SMTP 설정 필요)을 쓰면 됩니다. Google 계정은 그대로 로그인됩니다.
 
 ## 웹 데모 배포 방식
 

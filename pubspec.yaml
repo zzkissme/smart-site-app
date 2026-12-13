@@ -1,23 +1,22 @@
 name: smart_site_app
-description: "오늘도 출근 — 현장·인력 관리 앱 UI 프로토타입 (더미데이터, 웹 데모)"
+description: "오늘도 출근 — 현장·인력 관리 앱 (PocketBase 연동, 웹 데모)"
 publish_to: 'none'
-version: 0.1.0
+version: 0.2.0
 
 environment:
   # 와일드카드 매개변수 `(_, _)` 문법은 Dart 3.7 이상에서만 허용된다
   sdk: ^3.7.0
 
 dependencies:
-  cloud_firestore: ^7.2.0
-  firebase_auth: ^7.1.0
-  firebase_core: ^5.2.0
   flutter:
     sdk: flutter
   http: ^1.6.0
   image: ^4.13.1
   image_picker: ^1.2.4
+  web: ^1.1.1
 
 dev_dependencies:
+  flutter_lints: ^5.0.0
   flutter_test:
     sdk: flutter
 

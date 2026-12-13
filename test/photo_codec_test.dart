@@ -7,7 +7,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:cloud_firestore/cloud_firestore.dart' show Timestamp;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
@@ -121,7 +120,7 @@ void main() {
       expect(decodePhotoBase64(''), isNull);
     });
 
-    test('사진 문서 필드는 base64 · label · order · createdAt 이다', () {
+    test('사진 업로드 값은 id · label · order · bytes 를 그대로 들고 있다', () {
       final Uint8List jpeg = compressPhotoToJpeg(kTinyPng);
       final DateTime now = DateTime(2026, 12, 1, 17, 30);
       final CloudPhotoUpload upload = CloudPhotoUpload(
@@ -132,30 +131,30 @@ void main() {
         createdAt: now,
       );
 
-      final Map<String, dynamic> fields = upload.toMap();
-      expect(fields.keys.toSet(),
-          <String>{'base64', 'label', 'order', 'createdAt'});
-      expect(fields['label'], '기초 철근 배근');
-      expect(fields['order'], 0);
-      expect(fields['createdAt'], isA<Timestamp>());
-      expect(decodePhotoBase64(fields['base64']), jpeg);
+      expect(upload.id, 'photo-1');
+      expect(upload.label, '기초 철근 배근');
+      expect(upload.order, 0);
+      expect(upload.createdAt, now);
+      expect(upload.bytes, jpeg);
 
-      // 문서 → 화면용 사진 (label 이 캡션으로, base64 가 bytes 로 복원)
-      final CloudLogPhoto? restored = CloudLogPhoto.fromMap('photo-1', fields);
-      expect(restored, isNotNull);
-      expect(restored!.label, '기초 철근 배근');
-      expect(restored.order, 0);
-      expect(restored.bytes, jpeg);
-
-      final SitePhoto photo = SitePhoto.fromCloudPhoto(restored);
+      // 서버 파일을 내려받은 사진 → 화면용 사진 (label 이 캡션으로)
+      final CloudLogPhoto stored = CloudLogPhoto(
+        id: 'photo-1',
+        label: '기초 철근 배근',
+        order: 0,
+        bytes: jpeg,
+      );
+      final SitePhoto photo = SitePhoto.fromCloudPhoto(stored);
       expect(photo.id, 'photo-1');
       expect(photo.caption, '기초 철근 배근');
       expect(photo.bytes, jpeg);
       expect(photo.hasImage, isTrue);
     });
 
-    test('base64 가 없는 사진 문서는 읽지 않는다', () {
-      expect(CloudLogPhoto.fromMap('x', <String, dynamic>{'label': 'a'}), isNull);
+    test('파일 이름에서 사진 id 를 되찾는다', () {
+      // PocketBase 는 올린 파일을 `사진id_랜덤문자.jpg` 로 저장합니다.
+      expect(photoIdFromFileName('photo_3_up8s42ggwz.jpg'), 'photo_3');
+      expect(photoIdFromFileName('photo-3.jpg'), 'photo-3');
     });
   });
 

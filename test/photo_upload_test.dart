@@ -7,7 +7,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
@@ -198,29 +197,19 @@ void main() {
   });
 
   test('사진 저장 오류는 한국어 안내로 바뀐다', () {
-    final String denied = friendlyPhotoError(
-      FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
-    );
+    final String denied =
+        friendlyPhotoError(const CloudException('forbidden', '권한 없음'));
     expect(denied, contains('권한'));
 
     final String tooBig = friendlyPhotoError(
-      FirebaseException(
-        plugin: 'cloud_firestore',
-        code: 'invalid-argument',
-        message: 'Document exceeds the maximum allowed size',
-      ),
+      const CloudException('invalid-request', '파일이 너무 큽니다'),
     );
-    expect(tooBig, contains('1MB'));
+    expect(tooBig, contains('20MB'));
 
     final String offline = friendlyPhotoError(
-      FirebaseException(plugin: 'cloud_firestore', code: 'unavailable'),
+      const CloudException('network-request-failed', '연결 실패'),
     );
     expect(offline, contains('네트워크'));
-
-    final String quota = friendlyPhotoError(
-      FirebaseException(plugin: 'cloud_firestore', code: 'resource-exhausted'),
-    );
-    expect(quota, contains('무료 사용량'));
 
     // 이미 한국어인 CloudException 문구는 그대로 보여 줍니다.
     expect(

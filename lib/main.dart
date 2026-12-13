@@ -22,29 +22,24 @@
 //   [12] 프로젝트 생성 다이얼로그
 //
 //  ▶ 지금 단계의 특징
-//    - Firebase 연동 완료: firebase_core · firebase_auth · cloud_firestore
-//      · 설정: lib/firebase_options.dart (프로젝트 smart-site-app-5aae6, 웹)
-//      · Firebase 코드는 lib/cloud_backend.dart 에 모아 두었습니다.
-//    - 웹 실행(main)에서는 Firebase 를 초기화하고, 로그인한 계정의 업체 자료를
-//      Firestore 서브컬렉션에서 실시간(snapshots)으로 구독합니다.
-//        companies/{companyId}                 업체 + 업체 코드
-//        users/{uid}                           계정(role: owner/employee, companyId)
-//        companies/{companyId}/projects        현장
-//        companies/{companyId}/attendance      출근 기록
-//        companies/{companyId}/daily_logs      현장 일지
-//    - 새로고침해도 FirebaseAuth 세션이 남아 있어 로그인 · 업체 · 데이터가 유지됩니다.
-//    - 위젯 테스트는 Firebase 를 초기화하지 않고 `SmartSiteApp()` 만 띄웁니다.
+//    - 백엔드는 집 NAS 의 PocketBase(https://sachun.i234.me) 입니다. (2026-12-13 전환)
+//      · 서버 코드는 lib/cloud_backend.dart 에만 모아 두었습니다.
+//      · 로그인: 이메일 · 비밀번호 + Google OAuth2(리디렉션)
+//      · 실시간: /api/realtime (SSE) — 바뀌면 그 컬렉션을 다시 읽어 화면을 맞춥니다.
+//        users                       계정(auth · role · companyId · hasAdminAccess)
+//        companies / company_codes   업체 + 업체 코드 색인(공개 읽기)
+//        projects / attendance / daily_logs   업체 자료 (companyId 로 구분)
+//        daily_logs.photoFiles       현장 사진 실제 파일 (장당 20MB · 최대 20장)
+//    - 새로고침해도 저장해 둔 토큰으로 로그인 · 업체 · 데이터가 유지됩니다.
+//    - 위젯 테스트는 서버를 쓰지 않고 `SmartSiteApp()` 만 띄웁니다.
 //      이때는 AppState 가 인메모리로 동작합니다(데모 시드 + 로컬 가입).
 //    - 데모 체험(김민수 · 김대표)은 지금도 인메모리 시드 데이터만 쓰므로
-//      Firebase 에 더미 데이터를 쓰지 않습니다.
+//      서버에 더미 데이터를 쓰지 않습니다.
 //    - 현장 사진은 image_picker(갤러리 · 웹 파일 선택)로 고른 뒤 image 패키지로
-//      JPEG 재인코딩 · 약 250KB 이하로 압축해(lib/photo_codec.dart) Firestore 에
-//      저장합니다. 무료 Firebase(Spark) 에서도 Storage 없이 동작하며,
-//        companies/{companyId}/daily_logs/{logId}          메타데이터
-//                                /photos/{photoId}         사진 1장 = 문서 1개
-//                                   { base64, label, order, createdAt }
-//      구조로 저장합니다. (일지 문서는 1MB 제한에 걸리지 않게 가볍게 유지)
-//      · 데모 체험은 Firebase 에 쓰지 않고 메모리의 바이트로만 미리보기합니다.
+//      JPEG · 약 250KB 이하로 압축해(lib/photo_codec.dart) PocketBase 파일 필드
+//      (daily_logs.photoFiles · 장당 20MB · 최대 20장)에 그대로 올립니다.
+//      일지 문서에는 사진 설명(photos JSON)만 남겨 문서 크기 걱정이 없습니다.
+//      · 데모 체험은 서버에 쓰지 않고 메모리의 바이트로만 미리보기합니다.
 //    - 직원 출근에는 현장 선택이 없습니다. 현장별 인력은 프로젝트의 '배정 인원'
 //      (Project.assignedEmployeeNames)으로 관리하고, 현장 일지의 투입 인원 기본값이 됩니다.
 //    - 출근은 하루 한 번만 등록합니다. (퇴근 기록은 두지 않습니다)
