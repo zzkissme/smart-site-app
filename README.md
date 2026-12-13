@@ -58,8 +58,8 @@ Firebase(프로젝트 `smart-site-app-5aae6`)에서 집 NAS 의 PocketBase `http
   `flutter_bootstrap.js` 자체도 10분 캐시에 걸려 예전 엔트리포인트를 계속 가리키기 때문입니다.
   올리기 전에 `index.html` 의 `<script src="flutter_bootstrap.js">` 를
   `flutter_bootstrap.js?v=<커밋>` 로 바꾸면, 새 주소로 받으므로 바로 새 빌드가 열립니다.
-  (지금 배포본은 `?v=9abc0e0` — 현장 일지 수정·삭제, 엔트리포인트 `main.9abc0e0.dart.js`)
-    예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=9abc0e0"|' index.html`
+  (지금 배포본은 `?v=84d0db8` — PocketBase 전환 빌드, 엔트리포인트 `main.dart.js`)
+    예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=84d0db8"|' index.html`
 
 ## 로컬 실행 방법
 
