@@ -1292,7 +1292,14 @@ class CloudBackend implements GoogleAuthClient {
     if (href.isEmpty) return kWebAppUrl;
     final Uri? uri = Uri.tryParse(href);
     if (uri == null) return kWebAppUrl;
-    return uri.replace(query: '', fragment: '').toString();
+    // 쿼리 · 조각을 뺀 주소. Uri.replace(query: '') 는 끝에 '?' 를 남겨
+    // Google 승인된 리디렉션 URI 와 한 글자라도 달라지므로 직접 만듭니다.
+    return Uri(
+      scheme: uri.scheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: uri.path,
+    ).toString();
   }
 }
 
