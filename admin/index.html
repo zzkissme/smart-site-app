@@ -1565,6 +1565,35 @@ function closeCompanyModal() {
   if (!$('confirmOverlay').classList.contains('on')) document.body.classList.remove('modal-open');
 }
 
+function recountMeasureFromPhotos() {
+  let totalFiles = 0;
+  let done = 0;
+  let errors = 0;
+  let byHead = 0;
+  let byRange = 0;
+  let byGet = 0;
+  for (const log of state.data.daily_logs) {
+    const files = Array.isArray(log.photoFiles) ? log.photoFiles : [];
+    for (const name of files) {
+      totalFiles += 1;
+      const ps = state.photoSizes.get(log.id + '/' + name);
+      if (!ps) continue;
+      done += 1;
+      if (ps.error) errors += 1;
+      if (ps.method === 'HEAD') byHead += 1;
+      else if (ps.method === 'RANGE') byRange += 1;
+      else if (ps.method === 'GET') byGet += 1;
+    }
+  }
+  state.measure.total = totalFiles;
+  state.measure.done = done;
+  state.measure.errors = errors;
+  state.measure.byHead = byHead;
+  state.measure.byRange = byRange;
+  state.measure.byGet = byGet;
+  if (!state.measure.running) state.measure.finishedAt = state.measure.finishedAt || Date.now();
+}
+
 /* ============================================================ 확인 대화상자 · 삭제 */
 let confirmResolver = null;
 function confirmDialog(options) {
@@ -1603,6 +1632,7 @@ async function handleDeleteLog(logId) {
     await api('/api/collections/daily_logs/records/' + encodeURIComponent(logId), { method: 'DELETE' });
     state.data.daily_logs = state.data.daily_logs.filter((l) => l.id !== logId);
     buildStats();
+    recountMeasureFromPhotos();
     refreshCompanyFilters();
     if (state.modalCompanyId) renderCompanyModal();
     renderActiveTab();
