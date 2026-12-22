@@ -61,6 +61,16 @@ Firebase(프로젝트 `smart-site-app-5aae6`)에서 집 NAS 의 PocketBase `http
   (지금 배포본은 `?v=84d0db8` — PocketBase 전환 빌드, 엔트리포인트 `main.dart.js`)
     예) `sed -i -E 's|src="flutter_bootstrap\.js(\?v=[0-9a-f]+)?"|src="flutter_bootstrap.js?v=84d0db8"|' index.html`
 
+## 운영자 관리자 페이지 (2026-12-23)
+
+- 주소: <https://zzkissme.github.io/smart-site-app/admin/> (`web/admin/index.html` → 빌드 시
+  `build/web/admin/index.html` 로 그대로 복사됩니다. Flutter 앱 화면에는 링크를 넣지 않았습니다.)
+- PocketBase **슈퍼유저** 계정으로 로그인합니다 (`POST /api/collections/_superusers/auth-with-password`).
+  비밀번호는 페이지·저장소 어디에도 넣지 않으며, 토큰은 `sessionStorage`(기본: 이 브라우저에 로그인 유지 체크 시 `localStorage`)에만 둡니다. `401` 을 받으면 토큰을 지우고 로그인 화면으로 돌아갑니다.
+- 탭: **요약**(KPI 7종 + 업체별 사용 용량 막대 랭킹) · **업체 목록**(검색·정렬, 행을 누르면 소속 사용자·프로젝트·최근 일지·사진 상세) · **사용자**(업체 필터·검색·관리자 권한) · **현장 일지·사진**(업체 필터, 용량 큰 순·최신 순, 사진 미리보기, 일지 삭제) · **업체 코드**.
+- 업체별 사용 용량 = **사진 파일 실제 크기**(`daily_logs.photoFiles`, 파일마다 `HEAD /api/files/daily_logs/{id}/{file}` 의 `Content-Length`; 응답에 크기가 없으면 `Range: bytes=0-0` → 일반 `GET` 순서로 보완, 동시 6개) + **DB 레코드 크기**(그 업체에 속한 `companies`·`company_codes`·`users`·`projects`·`attendance`·`daily_logs` 레코드의 UTF-8 JSON 바이트 합).
+- PocketBase 가 `Access-Control-Allow-Origin: *` 와 OPTIONS preflight(`authorization` 헤더 허용)를 응답하므로 브라우저에서 파일 크기 조회가 가능합니다. 사진 미리보기는 `POST /api/files/token` 으로 받은 파일 토큰을 `?token=` 으로 붙여 `<img>` 에 표시합니다.
+
 ## 로컬 실행 방법
 
 이 저장소에는 `lib/main.dart`, `pubspec.yaml`, `web/` 이 들어 있습니다. 내 PC에서 직접 실행하려면:
